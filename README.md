@@ -8,7 +8,7 @@ The initial baseline removes donation UI from the OBS dock and prepares a Linux 
 
 ## Local build: Ubuntu 26.04 AMD64 / OBS 33 PPA
 
-Use the headers and CMake packages shipped with the installed OBS PPA package; do not install a conflicting distribution libobs-dev. Required build tools include CMake 3.28+, Ninja, a C++20 compiler, Qt6 development packages and SIMDe.
+Use the headers and CMake packages shipped with the installed OBS PPA package; do not install a conflicting distribution libobs-dev. Required build tools include CMake 3.28+, Ninja, a C++17-capable compiler, Qt6 development packages and SIMDe.
 
 ```sh
 cmake -S . -B build -G Ninja \
