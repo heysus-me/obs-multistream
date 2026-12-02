@@ -462,6 +462,7 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             && left.fpsDenumerator == right.fpsDenumerator
             && left.encoderParams == right.encoderParams
             && left.outputScene == right.outputScene
+            && left.canvasName == right.canvasName
             && left.resolution == right.resolution;
     }
 
@@ -882,6 +883,10 @@ public:
 
 
     void StartStreaming() override {
+        if (QThread::currentThread() != thread()) {
+            QMetaObject::invokeMethod(this, [this]() { StartStreaming(); }, Qt::QueuedConnection);
+            return;
+        }
         bool expected = false;
         if (IsBusy() || !isStarting_.compare_exchange_strong(expected, true))
             return;
@@ -891,6 +896,15 @@ public:
         if (!config_->enabled) {
             SetMsg(obs_module_text("Status.Disabled"));
             return;
+        }
+
+        // MS-006 discovery-only: never send the main canvas for a native selection.
+        if (config_->videoConfig) {
+            auto video = GlobalMultiOutputConfig().FindVideoConfig(*config_->videoConfig);
+            if (video && video->canvasName.has_value()) {
+                SetMsg(obs_module_text("Error.NativeCanvasNotReady"));
+                return;
+            }
         }
 
         // recreate output
@@ -964,6 +978,10 @@ public:
     }
 
     void StopStreaming() override {
+        if (QThread::currentThread() != thread()) {
+            QMetaObject::invokeMethod(this, [this]() { StopStreaming(); }, Qt::QueuedConnection);
+            return;
+        }
         if (!IsBusy())
             return;
         
@@ -1102,7 +1120,7 @@ public:
 
     bool IsBusy() override
     {
-        return isBusy_;
+        return isBusy_ || isStarting_;
     }
 
     const std::string& GetTargetId() const override

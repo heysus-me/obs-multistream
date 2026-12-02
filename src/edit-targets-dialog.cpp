@@ -107,8 +107,12 @@ class EditTargetsDialogImpl: public QDialog
 
     QScrollArea* EnsurePage(int row)
     {
-        if (pages_[row])
+        if (pages_[row]) {
+            // The previous page has committed its edits; shared encoder data
+            // may now differ from the cached controls on this page.
+            panels_[row]->RefreshConfig();
             return pages_[row];
+        }
 
         auto page = new QScrollArea(rightStack_);
         page->setWidgetResizable(true);
@@ -127,6 +131,7 @@ class EditTargetsDialogImpl: public QDialog
     void SelectRow(int row)
     {
         if (row < 0 || row >= (int)targets_.size()) {
+            CommitCurrent();
             currentIndex_ = -1;
             UpdateDeleteButton();
             rightStack_->setCurrentWidget(placeholder_);

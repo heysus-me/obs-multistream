@@ -12,6 +12,8 @@ public:
     virtual ~EditTargetPanel() {}
     // Writes the current widget values into the working target config.
     virtual void SaveConfig() = 0;
+    // Reload committed working configuration before showing a cached panel.
+    virtual void RefreshConfig() = 0;
 };
 
 EditTargetPanel* createEditTargetPanel(

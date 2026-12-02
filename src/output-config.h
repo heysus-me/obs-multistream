@@ -16,6 +16,8 @@ struct VideoEncoderConfig {
     int fpsDenumerator = 1;
     nlohmann::json encoderParams;
     std::optional<std::string> outputScene;
+    // Native canvas name; absent means legacy main/scene source.
+    std::optional<std::string> canvasName;
     std::optional<std::string> resolution;
 };
 using VideoEncoderConfigPtr = std::shared_ptr<VideoEncoderConfig>;

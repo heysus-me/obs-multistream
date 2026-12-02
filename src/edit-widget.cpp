@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 
 #include <regex>
 
@@ -243,6 +244,11 @@ class EditTargetPanelImpl: public EditTargetPanel
     QComboBox* protocolSelector_ = 0;
     QComboBox* venc_ = 0;
     QComboBox* v_scene_ = 0;
+    QComboBox* v_canvas_ = 0;
+    bool loadingConfig_ = false;
+    bool videoSourceEdited_ = false;
+    bool unavailableVideoEncoder_ = false;
+    static constexpr int UnavailableEncoderRole = Qt::UserRole + 1;
     QLineEdit* v_resolution_ = 0;
     QComboBox* v_fpsdenumerator_ = 0;
     QLabel* v_share_notify_ = 0;
@@ -512,6 +518,11 @@ public:
                     }
                     ++currow;
                     {
+                        encLayout->addWidget(new QLabel(obs_module_text("NativeCanvas"), gp), currow, 0);
+                        encLayout->addWidget(v_canvas_ = new QComboBox(gp), currow, 1);
+                    }
+                    ++currow;
+                    {
                         int curcol = 0;
                         encLayout->addWidget(new QLabel(obs_module_text("Scene"), gp), currow, curcol++);
                         encLayout->addWidget(v_scene_ = new QComboBox(gp), currow, curcol++);
@@ -609,6 +620,7 @@ public:
         LoadFPSDenumerator();
         LoadEncoders();
         LoadScenes();
+        LoadCanvases();
 
         LoadConfig();
         ConnectWidgetSignals();
@@ -622,7 +634,7 @@ public:
         // child teardown can fire focus/layout callbacks that use them. Delete
         // the children here, while every member is still alive.
         onContentSizeChanged_ = nullptr;
-        for (auto combo : { venc_, aenc_, v_scene_, protocolSelector_ })
+        for (auto combo : { venc_, aenc_, v_scene_, v_canvas_, protocolSelector_ })
             combo->blockSignals(true);
 
         for (auto child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
@@ -632,6 +644,18 @@ public:
     void ConnectWidgetSignals()
     {
         QObject::connect(venc_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this](){
+            const bool wasUnavailable = unavailableVideoEncoder_;
+            unavailableVideoEncoder_ = venc_->currentData(UnavailableEncoderRole).toBool();
+            auto saved = config_->videoConfig ? globalConfig_.FindVideoConfig(*config_->videoConfig) : nullptr;
+            if (wasUnavailable && !unavailableVideoEncoder_ && saved
+                && saved->encoderId == tostdu8(venc_->currentData().toString())) {
+                // Retry the same encoder without overwriting its saved params
+                // with the empty properties widget left by the failed load.
+                unavailableVideoEncoder_ = true;
+                SaveConfig();
+                LoadConfig();
+                return;
+            }
             SaveConfig();
             LoadConfig();
             UpdateUI();
@@ -641,7 +665,12 @@ public:
             LoadConfig();
             UpdateUI();
         });
+        QObject::connect(v_canvas_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
+            videoSourceEdited_ = true;
+            UpdateUI();
+        });
         QObject::connect(v_scene_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
+            videoSourceEdited_ = true;
             UpdateSceneModeLock();
         });
 
@@ -759,6 +788,49 @@ public:
         }
     }
 
+    void LoadCanvases()
+    {
+        const QSignalBlocker blocker(v_canvas_);
+        v_canvas_->clear();
+        v_canvas_->addItem(obs_module_text("LegacyCanvas"), QString());
+        obs_frontend_canvas_list list = {};
+        obs_frontend_get_canvases(&list);
+        std::unordered_map<std::string, size_t> counts;
+        std::vector<std::string> names;
+        for (size_t i = 0; i < list.canvases.num; ++i) {
+            auto canvas = list.canvases.array[i];
+            if (!canvas || obs_canvas_removed(canvas))
+                continue;
+            const char* name = obs_canvas_get_name(canvas);
+            if (name && *name) {
+                if (++counts[name] == 1)
+                    names.emplace_back(name);
+            }
+        }
+        obs_frontend_canvas_list_free(&list);
+        for (const auto& name : names) {
+            if (counts[name] == 1)
+                v_canvas_->addItem(QString::fromStdString(name), QString::fromStdString(name));
+        }
+    }
+
+    void SelectCanvas(const std::optional<std::string>& name)
+    {
+        LoadCanvases();
+        const QSignalBlocker blocker(v_canvas_);
+        if (!name) {
+            v_canvas_->setCurrentIndex(0);
+            return;
+        }
+        auto value = QString::fromStdString(*name);
+        int idx = v_canvas_->findData(value);
+        if (idx <= 0) {
+            v_canvas_->addItem(QString::fromUtf8(obs_module_text("MissingCanvas")).arg(value), value);
+            idx = v_canvas_->count() - 1;
+        }
+        v_canvas_->setCurrentIndex(idx);
+    }
+
     void UpdateUI()
     {
         auto newProtocolIndex = protocolSelector_->findData(QString::fromUtf8(config_->protocol));
@@ -777,7 +849,7 @@ public:
         }
         else
         {
-            v_scene_->setEnabled(true);
+            v_scene_->setEnabled(v_canvas_->currentIndex() == 0);
             v_resolution_->setEnabled(true);
             v_fpsdenumerator_->setEnabled(true);
         }
@@ -863,6 +935,13 @@ public:
         }
 
         venc_->setEnabled(!targetIsActive && !videoConfigIsActive);
+        v_canvas_->setEnabled(!unavailableVideoEncoder_ && !targetIsActive && !videoConfigIsActive && venc_->currentData().isValid()
+            && !IsSpecialEncoder(venc_->currentData().toString().toStdString()));
+        if (unavailableVideoEncoder_) {
+            v_scene_->setEnabled(false);
+            v_resolution_->setEnabled(false);
+            v_fpsdenumerator_->setEnabled(false);
+        }
         aenc_->setEnabled(!targetIsActive && !audioConfigIsActive);
     }
 
@@ -913,10 +992,20 @@ public:
         it->id = *config_->videoConfig;
         it->encoderId = tostdu8(venc_->currentData().toString());
 
-        if (v_scene_->currentIndex() > 0)
-            it->outputScene = tostdu8(v_scene_->currentData().toString());
-        else
-            it->outputScene.reset();
+        // Shared source selection is written only on explicit user edits.
+        // An untouched cached panel must not clear another target's selection.
+        if (videoSourceEdited_) {
+            if (v_canvas_->currentIndex() > 0)
+                it->canvasName = tostdu8(v_canvas_->currentData().toString());
+            else
+                it->canvasName.reset();
+
+            if (!it->canvasName && v_scene_->currentIndex() > 0)
+                it->outputScene = tostdu8(v_scene_->currentData().toString());
+            else
+                it->outputScene.reset();
+            videoSourceEdited_ = false;
+        }
         
         auto resolution = v_resolution_->text().toUtf8();
         if (!resolution.isEmpty())
@@ -958,6 +1047,8 @@ public:
 
     void SaveConfig() override
     {
+        if (loadingConfig_)
+            return;
         auto& global = globalConfig_;
 
         config_->name = tostdu8(name_->text());
@@ -967,7 +1058,10 @@ public:
         config_->outputParam = outputSettings_->Save();
         config_->serviceParam = serviceSettings_->Save();
 
-        if (venc_->currentData().isValid()) {
+        if (unavailableVideoEncoder_) {
+            // Preserve the entire saved video configuration until a real
+            // replacement is explicitly selected. No OBS encoder fallback.
+        } else if (venc_->currentData().isValid()) {
             std::string encoderId = venc_->currentData().toString().toStdString();
             if (IsSpecialEncoder(encoderId))
                 config_->videoConfig = encoderId;
@@ -1007,9 +1101,26 @@ public:
         syncStop_->setChecked(target.syncStop);
     }
 
+    // Only synthetic entries carry this role. Supported encoder entries
+    // must survive a transient failure so loading or selecting them can retry.
+    void SelectUnavailableVideoEncoder(const QString& encoderId)
+    {
+        unavailableVideoEncoder_ = true;
+        venc_->addItem(QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
+            .arg(encoderId), encoderId);
+        const int idx = venc_->count() - 1;
+        venc_->setItemData(idx, true, UnavailableEncoderRole);
+        venc_->setCurrentIndex(idx);
+    }
+
     using IdOrVideoConfig = std::variant<std::string_view, VideoEncoderConfig*>;
     void LoadVideoConfig(IdOrVideoConfig idOrConfig) {
         VideoEncoderConfig* pconfig = nullptr;
+        unavailableVideoEncoder_ = false;
+        for (int i = venc_->count() - 1; i >= 0; --i) {
+            if (venc_->itemData(i, UnavailableEncoderRole).toBool())
+                venc_->removeItem(i);
+        }
         {
             QString encoderId;
             if (auto placeholder = std::get_if<std::string_view>(&idOrConfig)) {
@@ -1022,13 +1133,19 @@ public:
             }
 
             auto idx = venc_->findData(encoderId);
-            if (idx > max_video_encoder_placeholder_index)
+            if (pconfig && idx <= max_video_encoder_placeholder_index) {
+                // The saved encoder may be missing or unsupported by the
+                // current protocol. Keep its identity and native selection.
+                SelectUnavailableVideoEncoder(encoderId);
+            } else if (idx > max_video_encoder_placeholder_index)
                 venc_->setCurrentIndex(idx);
             else {
                 if (idx < 0)
                     idx = 0;
                 venc_->setCurrentIndex(idx);
                 videoEncoderSettings_->ClearProperties();
+                SelectCanvas(std::nullopt);
+                v_scene_->setCurrentIndex(0);
                 return;
             }
         }
@@ -1038,6 +1155,7 @@ public:
             return;
 
         auto& config = *pconfig;
+        SelectCanvas(config.canvasName);
 
         if (config.outputScene.has_value()) {
             auto idx = v_scene_->findData(QString::fromUtf8(*config.outputScene));
@@ -1058,8 +1176,18 @@ public:
             v_fpsdenumerator_->setCurrentIndex(idx);
         }
 
+        if (unavailableVideoEncoder_) {
+            videoEncoderSettings_->ClearProperties();
+            return;
+        }
+
         {
             auto encoder = obs_video_encoder_create(config.encoderId.c_str(), ("tmp_video_encoder_" + config_->id + "_" + config.id).c_str(), from_json(config.encoderParams), nullptr);
+            if (!encoder) {
+                SelectUnavailableVideoEncoder(QString::fromStdString(config.encoderId));
+                videoEncoderSettings_->ClearProperties();
+                return;
+            }
             OBSPropertiesPtr properties(AddBF(obs_encoder_properties(encoder)), [encoder](obs_properties_t* properties) {
                 if (properties)
                     obs_properties_destroy(properties);
@@ -1139,9 +1267,24 @@ public:
         }
     }
 
+    void RefreshConfig() override
+    {
+        LoadConfig();
+    }
+
     void LoadConfig() {
-        if (!config_)
+        if (!config_ || loadingConfig_)
             return;
+
+        // Loading a different shared config must never invoke SaveConfig
+        // through a synchronous currentIndexChanged signal.
+        QScopedValueRollback<bool> loading(loadingConfig_, true);
+        const QSignalBlocker videoBlocker(venc_);
+        const QSignalBlocker audioBlocker(aenc_);
+        const QSignalBlocker protocolBlocker(protocolSelector_);
+        const QSignalBlocker sceneBlocker(v_scene_);
+        const QSignalBlocker canvasBlocker(v_canvas_);
+        videoSourceEdited_ = false;
 
         auto& global = globalConfig_;
 

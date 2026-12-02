@@ -394,6 +394,51 @@ public:
         auto& global = GlobalMultiOutputConfig();
         const MultiOutputConfig oldConfig = global;
         const auto oldWidgets = GetAllPushWidgets();
+
+        // The dialog snapshot is advisory only. Recheck every live output,
+        // including other targets that use the same encoder configuration.
+        // Starts and stops are serialized on the UI thread.
+        QStringList blockedTargets;
+        for (auto widget : oldWidgets) {
+            if (!widget->IsBusy())
+                continue;
+            auto before = global.FindTarget(widget->GetTargetId());
+            auto after = edited.FindTarget(widget->GetTargetId());
+            if (!before)
+                continue;
+            auto oldVideo = before->videoConfig ? global.FindVideoConfig(*before->videoConfig) : nullptr;
+            // Model the effective config after the existing retention path:
+            // omitted busy targets keep their old reference and recover a
+            // missing encoder config, but an imported config with the same
+            // ID takes precedence and must still be checked.
+            const auto& nextId = after ? after->videoConfig : before->videoConfig;
+            auto newVideo = nextId ? edited.FindVideoConfig(*nextId) : nullptr;
+            if (!after && !newVideo)
+                newVideo = oldVideo;
+
+            // UpdateSceneView can switch between explicit scenes on an
+            // existing view, but cannot create or remove the view live.
+            // A retained target omitted from an import also skips
+            // UpdateConfig, so do not change its scene behind its back.
+            // Continue rejecting encoder replacement and native canvas
+            // changes while the affected output is active.
+            const bool sourceChanged = before->videoConfig != nextId
+                || bool(oldVideo) != bool(newVideo)
+                || (oldVideo && newVideo
+                    && (oldVideo->canvasName != newVideo->canvasName
+                        || oldVideo->encoderId != newVideo->encoderId
+                        || oldVideo->outputScene.has_value() != newVideo->outputScene.has_value()
+                        || (!after && oldVideo->outputScene != newVideo->outputScene)));
+            if (sourceChanged)
+                blockedTargets.push_back(QString::fromUtf8(before->name.c_str()));
+        }
+        if (!blockedTargets.empty()) {
+            QMessageBox::warning(this, obs_module_text("Notice.Title"),
+                QString::fromUtf8(obs_module_text("Notice.ActiveVideoSourceChange"))
+                    .arg(blockedTargets.join("\n")));
+            return;
+        }
+
         GlobalConfigUpdateContext updateContext;
 
         DetachPushWidgets();
@@ -546,8 +591,10 @@ bool obs_module_load()
             auto dock = static_cast<MultiOutputWidget*>(private_data);
             if (!pressed || !dock)
                 return;
-            for (auto x : dock->GetAllPushWidgets())
-                x->StartStreaming();
+            QMetaObject::invokeMethod(dock, [dock]() {
+                for (auto x : dock->GetAllPushWidgets())
+                    x->StartStreaming();
+            }, Qt::QueuedConnection);
         },
         dock
     );
@@ -558,8 +605,10 @@ bool obs_module_load()
             auto dock = static_cast<MultiOutputWidget*>(private_data);
             if (!pressed || !dock)
                 return;
-            for (auto x : dock->GetAllPushWidgets())
-                x->StopStreaming();
+            QMetaObject::invokeMethod(dock, [dock]() {
+                for (auto x : dock->GetAllPushWidgets())
+                    x->StopStreaming();
+            }, Qt::QueuedConnection);
         },
         dock
     );
