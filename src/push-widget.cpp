@@ -883,6 +883,10 @@ public:
 
 
     void StartStreaming() override {
+        if (QThread::currentThread() != thread()) {
+            QMetaObject::invokeMethod(this, [this]() { StartStreaming(); }, Qt::QueuedConnection);
+            return;
+        }
         bool expected = false;
         if (IsBusy() || !isStarting_.compare_exchange_strong(expected, true))
             return;
@@ -974,6 +978,10 @@ public:
     }
 
     void StopStreaming() override {
+        if (QThread::currentThread() != thread()) {
+            QMetaObject::invokeMethod(this, [this]() { StopStreaming(); }, Qt::QueuedConnection);
+            return;
+        }
         if (!IsBusy())
             return;
         
@@ -1112,7 +1120,7 @@ public:
 
     bool IsBusy() override
     {
-        return isBusy_;
+        return isBusy_ || isStarting_;
     }
 
     const std::string& GetTargetId() const override

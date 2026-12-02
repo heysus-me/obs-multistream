@@ -394,6 +394,39 @@ public:
         auto& global = GlobalMultiOutputConfig();
         const MultiOutputConfig oldConfig = global;
         const auto oldWidgets = GetAllPushWidgets();
+
+        // The dialog snapshot is advisory only. Recheck every live output,
+        // including other targets that use the same encoder configuration.
+        // Starts and stops are serialized on the UI thread.
+        QStringList blockedTargets;
+        for (auto widget : oldWidgets) {
+            if (!widget->IsBusy())
+                continue;
+            auto before = global.FindTarget(widget->GetTargetId());
+            auto after = edited.FindTarget(widget->GetTargetId());
+            if (!before)
+                continue;
+            auto oldVideo = before->videoConfig ? global.FindVideoConfig(*before->videoConfig) : nullptr;
+            // A deleted busy target would be retained by the existing apply
+            // path. Check its shared configuration even when it is absent.
+            const auto& nextId = after ? after->videoConfig : before->videoConfig;
+            auto newVideo = nextId ? edited.FindVideoConfig(*nextId) : nullptr;
+            const bool sourceChanged = before->videoConfig != nextId
+                || bool(oldVideo) != bool(newVideo)
+                || (oldVideo && newVideo
+                    && (oldVideo->canvasName != newVideo->canvasName
+                        || oldVideo->outputScene != newVideo->outputScene
+                        || oldVideo->encoderId != newVideo->encoderId));
+            if (sourceChanged)
+                blockedTargets.push_back(QString::fromUtf8(before->name.c_str()));
+        }
+        if (!blockedTargets.empty()) {
+            QMessageBox::warning(this, obs_module_text("Notice.Title"),
+                QString::fromUtf8(obs_module_text("Notice.ActiveVideoSourceChange"))
+                    .arg(blockedTargets.join("\n")));
+            return;
+        }
+
         GlobalConfigUpdateContext updateContext;
 
         DetachPushWidgets();
@@ -546,8 +579,10 @@ bool obs_module_load()
             auto dock = static_cast<MultiOutputWidget*>(private_data);
             if (!pressed || !dock)
                 return;
-            for (auto x : dock->GetAllPushWidgets())
-                x->StartStreaming();
+            QMetaObject::invokeMethod(dock, [dock]() {
+                for (auto x : dock->GetAllPushWidgets())
+                    x->StartStreaming();
+            }, Qt::QueuedConnection);
         },
         dock
     );
@@ -558,8 +593,10 @@ bool obs_module_load()
             auto dock = static_cast<MultiOutputWidget*>(private_data);
             if (!pressed || !dock)
                 return;
-            for (auto x : dock->GetAllPushWidgets())
-                x->StopStreaming();
+            QMetaObject::invokeMethod(dock, [dock]() {
+                for (auto x : dock->GetAllPushWidgets())
+                    x->StopStreaming();
+            }, Qt::QueuedConnection);
         },
         dock
     );

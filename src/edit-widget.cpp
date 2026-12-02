@@ -247,6 +247,8 @@ class EditTargetPanelImpl: public EditTargetPanel
     QComboBox* v_canvas_ = 0;
     bool loadingConfig_ = false;
     bool videoSourceEdited_ = false;
+    bool unavailableVideoEncoder_ = false;
+    static constexpr int UnavailableEncoderRole = Qt::UserRole + 1;
     QLineEdit* v_resolution_ = 0;
     QComboBox* v_fpsdenumerator_ = 0;
     QLabel* v_share_notify_ = 0;
@@ -642,6 +644,7 @@ public:
     void ConnectWidgetSignals()
     {
         QObject::connect(venc_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this](){
+            unavailableVideoEncoder_ = venc_->currentData(UnavailableEncoderRole).toBool();
             SaveConfig();
             LoadConfig();
             UpdateUI();
@@ -921,8 +924,13 @@ public:
         }
 
         venc_->setEnabled(!targetIsActive && !videoConfigIsActive);
-        v_canvas_->setEnabled(!targetIsActive && !videoConfigIsActive && venc_->currentData().isValid()
+        v_canvas_->setEnabled(!unavailableVideoEncoder_ && !targetIsActive && !videoConfigIsActive && venc_->currentData().isValid()
             && !IsSpecialEncoder(venc_->currentData().toString().toStdString()));
+        if (unavailableVideoEncoder_) {
+            v_scene_->setEnabled(false);
+            v_resolution_->setEnabled(false);
+            v_fpsdenumerator_->setEnabled(false);
+        }
         aenc_->setEnabled(!targetIsActive && !audioConfigIsActive);
     }
 
@@ -1039,7 +1047,10 @@ public:
         config_->outputParam = outputSettings_->Save();
         config_->serviceParam = serviceSettings_->Save();
 
-        if (venc_->currentData().isValid()) {
+        if (unavailableVideoEncoder_) {
+            // Preserve the entire saved video configuration until a real
+            // replacement is explicitly selected. No OBS encoder fallback.
+        } else if (venc_->currentData().isValid()) {
             std::string encoderId = venc_->currentData().toString().toStdString();
             if (IsSpecialEncoder(encoderId))
                 config_->videoConfig = encoderId;
@@ -1082,6 +1093,11 @@ public:
     using IdOrVideoConfig = std::variant<std::string_view, VideoEncoderConfig*>;
     void LoadVideoConfig(IdOrVideoConfig idOrConfig) {
         VideoEncoderConfig* pconfig = nullptr;
+        unavailableVideoEncoder_ = false;
+        for (int i = venc_->count() - 1; i >= 0; --i) {
+            if (venc_->itemData(i, UnavailableEncoderRole).toBool())
+                venc_->removeItem(i);
+        }
         {
             QString encoderId;
             if (auto placeholder = std::get_if<std::string_view>(&idOrConfig)) {
@@ -1094,7 +1110,16 @@ public:
             }
 
             auto idx = venc_->findData(encoderId);
-            if (idx > max_video_encoder_placeholder_index)
+            if (pconfig && idx <= max_video_encoder_placeholder_index) {
+                // The saved encoder may be missing or unsupported by the
+                // current protocol. Keep its identity and native selection.
+                unavailableVideoEncoder_ = true;
+                venc_->addItem(QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
+                    .arg(encoderId), encoderId);
+                idx = venc_->count() - 1;
+                venc_->setItemData(idx, true, UnavailableEncoderRole);
+                venc_->setCurrentIndex(idx);
+            } else if (idx > max_video_encoder_placeholder_index)
                 venc_->setCurrentIndex(idx);
             else {
                 if (idx < 0)
@@ -1133,8 +1158,21 @@ public:
             v_fpsdenumerator_->setCurrentIndex(idx);
         }
 
+        if (unavailableVideoEncoder_) {
+            videoEncoderSettings_->ClearProperties();
+            return;
+        }
+
         {
             auto encoder = obs_video_encoder_create(config.encoderId.c_str(), ("tmp_video_encoder_" + config_->id + "_" + config.id).c_str(), from_json(config.encoderParams), nullptr);
+            if (!encoder) {
+                unavailableVideoEncoder_ = true;
+                venc_->setItemData(venc_->currentIndex(), true, UnavailableEncoderRole);
+                venc_->setItemText(venc_->currentIndex(), QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
+                    .arg(QString::fromStdString(config.encoderId)));
+                videoEncoderSettings_->ClearProperties();
+                return;
+            }
             OBSPropertiesPtr properties(AddBF(obs_encoder_properties(encoder)), [encoder](obs_properties_t* properties) {
                 if (properties)
                     obs_properties_destroy(properties);
