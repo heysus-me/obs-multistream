@@ -18,5 +18,10 @@ All gates pending. Keep MS-006 preview3 rollback package and private profile bac
 | N12 | Main stop, sync-stop, disabled targets, duplicate start prevention |
 | N13 | Independent destination failure/stop, 15–30 minute soak, CPU/network/lag |
 | N14 | MS-006 persistence, unavailable encoder and active edit/import guard regression |
+| N15 | Stop during pending start/reconnect callbacks; after teardown, drain the UI queue and verify no stale Streaming/Reconnecting state, status timer restart or old stop event affecting a replacement output |
 
 Configure main OBS x264 CBR 30 FPS, horizontal YouTube reuse main encoders or independent, vertical Aitum Vertical independent x264, blank resolution or exact dimensions, 1x FPS, CBR 6000 kbps starting point, keyframe 2 s, veryfast; reuse main audio or independent AAC. Enable sync start/stop for both YouTube targets. Disable provider's own stream start to avoid duplicate ingest. Use distinct keys; no credentials in diagnostics. No native video lifetime guarantee for arbitrary providers, and no runtime pass claimed.
+
+## Review remediation — callback generation ordering
+
+Copilot PR #3 finding (discussion_r4776890178): advancing the generation before disconnecting old signals allowed an in-flight callback to capture the new generation. `ReleaseOutput()` now disconnects every old signal before advancing the generation and before stopping/releasing the output. OBS 33.0.0 `libobs/callback/signal.c` confirms dispatch holds the per-signal mutex while invoking callbacks and disconnect takes that same mutex. UI tasks are explicitly queued, so the UI teardown does not wait for callbacks that synchronously wait on the UI. N15 records the runtime regression gate; compilation and runtime verification remain pending.

@@ -741,12 +741,18 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
 
     bool ReleaseOutput()
     {
-        ++outputGeneration_;
         if (nativeGuardTimer_)
             nativeGuardTimer_->stop();
-        if (output_) {
-            DisconnectSignals(output_);
 
+        // OBS dispatch and disconnect take the same per-signal mutex.
+        // Drain all old callbacks before advancing the generation, so none
+        // can enqueue UI work carrying the next output's generation.
+        // RunInUIThread always queues, so no callback waits on this UI thread.
+        if (output_)
+            DisconnectSignals(output_);
+        ++outputGeneration_;
+
+        if (output_) {
             // failback: check if the output is still active and force stop it if necessary
             if (obs_output_active(output_))
                 obs_output_force_stop(output_);
