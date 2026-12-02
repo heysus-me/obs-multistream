@@ -416,15 +416,19 @@ public:
             if (!after && !newVideo)
                 newVideo = oldVideo;
 
-            // Legacy scene changes already have a supported live-update
-            // path in UpdateSceneView. They do not change canvas identity.
+            // UpdateSceneView can switch between explicit scenes on an
+            // existing view, but cannot create or remove the view live.
+            // A retained target omitted from an import also skips
+            // UpdateConfig, so do not change its scene behind its back.
             // Continue rejecting encoder replacement and native canvas
             // changes while the affected output is active.
             const bool sourceChanged = before->videoConfig != nextId
                 || bool(oldVideo) != bool(newVideo)
                 || (oldVideo && newVideo
                     && (oldVideo->canvasName != newVideo->canvasName
-                        || oldVideo->encoderId != newVideo->encoderId));
+                        || oldVideo->encoderId != newVideo->encoderId
+                        || oldVideo->outputScene.has_value() != newVideo->outputScene.has_value()
+                        || (!after && oldVideo->outputScene != newVideo->outputScene)));
             if (sourceChanged)
                 blockedTargets.push_back(QString::fromUtf8(before->name.c_str()));
         }

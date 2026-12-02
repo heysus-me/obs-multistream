@@ -1,6 +1,6 @@
 # MS-006 preview3 — activity and unavailable encoder regression
 
-Source changes reject the entire edit transaction before widget detachment or global configuration mutation if a busy target's video configuration ID, encoder ID, or canvas changes, or a referenced video config appears/disappears. Legacy scene-only changes retain the existing live scene-update behavior. Shared configs are checked through every busy target, including targets omitted from an import. For an omitted busy target, a missing encoder config is treated as its old config because the application path restores it; an imported config with a matching ID is checked as supplied. Start and stop calls from non-UI threads are queued onto the owning Qt thread; global hotkeys enumerate widgets on that thread. The UI snapshot is advisory. Existing outputs are not stopped automatically.
+Source changes reject the entire edit transaction before widget detachment or global configuration mutation if a busy target's video configuration ID, encoder ID, or canvas changes, or a referenced video config appears/disappears. Legacy scene-only changes retain the existing live scene-update behavior when both old and new configurations specify explicit scenes and the target participates in the update. Main-source/explicit-scene mode changes and scene changes for omitted active targets are rejected. Shared configs are checked through every busy target, including targets omitted from an import. For an omitted busy target, a missing encoder config is treated as its old config because the application path restores it; an imported config with a matching ID is checked as supplied. Start and stop calls from non-UI threads are queued onto the owning Qt thread; global hotkeys enumerate widgets on that thread. The UI snapshot is advisory. Existing outputs are not stopped automatically.
 
 An unavailable video encoder is displayed with its original ID, canvas and other saved values; its configuration is not written while the unavailable entry is selected. Explicitly choosing a replacement is permitted. Native selections still fail closed at startup. No native encoder binding is implemented.
 
@@ -45,4 +45,17 @@ Use a disposable configuration and do not publish exported stream credentials. F
 | RT-037 | Repeat with the same imported shared ID and a different encoder type. | Transaction rejected; no active encoder replacement. |
 | RT-038 | With all affected targets idle, import a native canvas config and save. | Import accepted; native start remains blocked. |
 
-Repeat RT-021–RT-023 to verify the live-activity guard still protects both direct and shared native selections. These checks are manual and pending; no new build or runtime pass is asserted. The guard deliberately retains restrictions on active video configuration ID/type changes and missing references; only the legacy scene-only restriction and false rejection for restored omitted configs are removed.
+Repeat RT-021–RT-023 to verify the live-activity guard still protects both direct and shared native selections. These checks are manual and pending; no new build or runtime pass is asserted. The guard deliberately retains restrictions on active video configuration ID/type changes and missing references; the false rejection for restored omitted configs is removed, and explicit-scene to explicit-scene changes for targets participating in the update are allowed.
+
+## Fifth review — distinguish legacy scene modes
+
+| ID | Procedure | Expected |
+|---|---|---|
+| RT-039 | Open editor with idle legacy main-source target; start it after snapshot, then set an explicit scene without changing video config ID and accept. | Rejected; active stream and original config retained. |
+| RT-040 | Repeat starting with an explicit scene and selecting main source. | Rejected; active stream and original config retained. |
+| RT-041 | While an explicit-scene output is active, select another existing explicit scene without changing encoder or canvas. | Accepted; running scene view switches to new scene. |
+| RT-042 | Stop affected outputs and repeat both scene-mode transitions. | Accepted. |
+| RT-043 | Import a config changing scene-mode presence for an active target (also test a shared encoder used by an active target omitted from the import). | Rejected before applying changes. |
+| RT-044 | Import a config omitting an active explicit-scene target but reusing its encoder config ID with a different explicit scene. | Rejected because omitted targets skip UpdateConfig; original config and output retained. Unrelated imports still pass RT-035. |
+
+All tests above are pending. No compilation or runtime validation is claimed. The import-specific restriction intentionally prevents a retained target from receiving a saved scene change without its live UpdateConfig path running.
