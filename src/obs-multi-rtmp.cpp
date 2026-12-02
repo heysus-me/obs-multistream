@@ -26,7 +26,7 @@ public:
             return false;
         QMetaObject::invokeMethod(uiThread_, [func = std::move(task)]() {
             func();
-        });
+        }, Qt::QueuedConnection);
         return true;
     }
 
