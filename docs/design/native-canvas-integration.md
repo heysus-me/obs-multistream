@@ -24,3 +24,7 @@ Twitch horizontal and YouTube horizontal share the existing OBS x264 encoder; Yo
 ## Deferred
 
 Unified orchestration refinements, credential hardening, packaging permissions, CI and hardware benchmarking. No native canvas implementation or runtime validation is claimed by this design record.
+
+## MS-006 preview implementation
+
+Canvas names are enumerated when the editor loads its video configuration; duplicate names are excluded, and saved missing/ambiguous selections are displayed rather than silently replaced. Selection lives in the video encoder configuration and therefore applies to all targets sharing that configuration. The selector is disabled for main/recording encoder reuse and for active targets/encoder configurations represented in the editor snapshot. Named canvas destinations are deliberately refused at startup before output creation. This is a discovery/persistence preview only, not a usable vertical output. Name-based identity does not survive rename automatically; stable identity and actual SDK compilation, editor behavior, active editing and profile persistence require validation. Native video lifetime and encoder binding remain MS-007 gates.
