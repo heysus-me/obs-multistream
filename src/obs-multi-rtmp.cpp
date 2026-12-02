@@ -1,5 +1,5 @@
 // Modified 2026-12-01: remove donation and promotional dock UI; retain upstream authorship.
-﻿#include "pch.h"
+#include "pch.h"
 
 #include <list>
 #include <regex>
