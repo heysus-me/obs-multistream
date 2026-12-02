@@ -59,3 +59,26 @@ Repeat RT-021–RT-023 to verify the live-activity guard still protects both dir
 | RT-044 | Import a config omitting an active explicit-scene target but reusing its encoder config ID with a different explicit scene. | Rejected because omitted targets skip UpdateConfig; original config and output retained. Unrelated imports still pass RT-035. |
 
 All tests above are pending. No compilation or runtime validation is claimed. The import-specific restriction intentionally prevents a retained target from receiving a saved scene change without its live UpdateConfig path running.
+
+
+## Operator acceptance — 2026-12-02
+
+The operator accepted preview3 for personal use and requested moving on rather than extending manual validation. Evidence is operator-reported, not independent CI or automated UI testing. The local binary and package were reported built and installed on OBS 33.0.0 / Ubuntu 26.04; linkage to libobs and libobs-frontend-api and native canvas symbols, package metadata and APT simulation were checked. The local git HEAD itself was not pasted, so association with source revision `0cde29624d51958845235e90397b58657723dd93` is based on the prescribed build procedure, not an independently verified local SHA.
+
+| Gate | Disposition |
+|---|---|
+| Smoke tests (8) | Operator reported pass, including startup refusal and horizontal multistream |
+| RT-021 | Blocked: destination hotkey does not start while modal editor is open; works after closing |
+| RT-022–023 | Exact stale-snapshot scenarios not exercised; active controls disabled as expected; application-time guard exercised through imports below |
+| RT-024–029 | Operator reported all pass, including save/restart preservation, explicit replacement, native refusal and horizontal regression |
+| RT-030–033 | Deferred: controlled transient encoder creation failure/recovery not injected |
+| RT-034–035 | Operator reported pass: live explicit scene switch and unrelated import retaining active target |
+| RT-036–037 | Operator reported pass using direct conflicting import of the active target's canvas / encoder ID; original omitted-target variant not independently run |
+| RT-038 | Operator reported pass: idle import and native startup refusal |
+| RT-039–040 | Operator reported pass via import-based transitions with active output, not stale-snapshot hotkey path |
+| RT-041 | Covered by RT-034 |
+| RT-042–044 | Operator reported pass, including omitted active target with conflicting shared scene mode or explicit scene |
+| RT-014–018 | Passed on preview2; repeat on preview3 waived by operator |
+| RT-019–020 | Repeated successfully on preview3 |
+
+Accepted limitations: no controlled stale-snapshot or transient creation failure tests, no exhaustive re-run of earlier UI tests, and no independent CI evidence. Retain these as regression backlog; do not claim all tests passed. Generic encoder parameters notice on a successful live scene switch is a non-blocking UI issue. Native video binding remains intentionally disabled; MS-007 must separately verify canvas ownership and lifetime before enabling native streaming. This is not a general production release sign-off.
