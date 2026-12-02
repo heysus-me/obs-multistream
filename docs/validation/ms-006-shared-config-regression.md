@@ -24,3 +24,7 @@ Stop active outputs before editing. Back up the profile, and use two disposable 
 | RT-020 | Delete disposable targets or disable them, then start existing Twitch and YouTube horizontal outputs. | Both work as before. |
 
 Also check target-specific names/settings survive navigation, and verify existing audio/protocol settings and scene mode remain correct. No runtime pass is claimed for preview2 until observed. Keep PR #2 draft and review threads open pending validation.
+
+## Recorded local results — 2026-12-02
+
+Operator confirmed RT-014 through RT-020 successful on preview2, source revision `048ad030aa4bb9e77621bfa4782ddf270630ae20`. This is operator-reported manual runtime evidence; no independent CI execution or automated UI test is claimed. The earlier 13 acceptance checks were reported successful on preview1; horizontal regression, persistence, and startup refusal were repeated in preview2. Both Copilot findings are dispositioned as corrected and locally validated. Native canvas encoding remains intentionally disabled until MS-007.
