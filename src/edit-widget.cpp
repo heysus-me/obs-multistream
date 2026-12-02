@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 
 #include <regex>
 
@@ -244,6 +245,8 @@ class EditTargetPanelImpl: public EditTargetPanel
     QComboBox* venc_ = 0;
     QComboBox* v_scene_ = 0;
     QComboBox* v_canvas_ = 0;
+    bool loadingConfig_ = false;
+    bool videoSourceEdited_ = false;
     QLineEdit* v_resolution_ = 0;
     QComboBox* v_fpsdenumerator_ = 0;
     QLabel* v_share_notify_ = 0;
@@ -649,9 +652,11 @@ public:
             UpdateUI();
         });
         QObject::connect(v_canvas_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
+            videoSourceEdited_ = true;
             UpdateUI();
         });
         QObject::connect(v_scene_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
+            videoSourceEdited_ = true;
             UpdateSceneModeLock();
         });
 
@@ -968,15 +973,20 @@ public:
         it->id = *config_->videoConfig;
         it->encoderId = tostdu8(venc_->currentData().toString());
 
-        if (v_canvas_->currentIndex() > 0)
-            it->canvasName = tostdu8(v_canvas_->currentData().toString());
-        else
-            it->canvasName.reset();
+        // Shared source selection is written only on explicit user edits.
+        // An untouched cached panel must not clear another target's selection.
+        if (videoSourceEdited_) {
+            if (v_canvas_->currentIndex() > 0)
+                it->canvasName = tostdu8(v_canvas_->currentData().toString());
+            else
+                it->canvasName.reset();
 
-        if (!it->canvasName && v_scene_->currentIndex() > 0)
-            it->outputScene = tostdu8(v_scene_->currentData().toString());
-        else
-            it->outputScene.reset();
+            if (!it->canvasName && v_scene_->currentIndex() > 0)
+                it->outputScene = tostdu8(v_scene_->currentData().toString());
+            else
+                it->outputScene.reset();
+            videoSourceEdited_ = false;
+        }
         
         auto resolution = v_resolution_->text().toUtf8();
         if (!resolution.isEmpty())
@@ -1018,6 +1028,8 @@ public:
 
     void SaveConfig() override
     {
+        if (loadingConfig_)
+            return;
         auto& global = globalConfig_;
 
         config_->name = tostdu8(name_->text());
@@ -1090,6 +1102,7 @@ public:
                 venc_->setCurrentIndex(idx);
                 videoEncoderSettings_->ClearProperties();
                 SelectCanvas(std::nullopt);
+                v_scene_->setCurrentIndex(0);
                 return;
             }
         }
@@ -1201,9 +1214,24 @@ public:
         }
     }
 
+    void RefreshConfig() override
+    {
+        LoadConfig();
+    }
+
     void LoadConfig() {
-        if (!config_)
+        if (!config_ || loadingConfig_)
             return;
+
+        // Loading a different shared config must never invoke SaveConfig
+        // through a synchronous currentIndexChanged signal.
+        QScopedValueRollback<bool> loading(loadingConfig_, true);
+        const QSignalBlocker videoBlocker(venc_);
+        const QSignalBlocker audioBlocker(aenc_);
+        const QSignalBlocker protocolBlocker(protocolSelector_);
+        const QSignalBlocker sceneBlocker(v_scene_);
+        const QSignalBlocker canvasBlocker(v_canvas_);
+        videoSourceEdited_ = false;
 
         auto& global = globalConfig_;
 
