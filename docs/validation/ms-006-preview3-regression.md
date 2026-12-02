@@ -21,3 +21,16 @@ Back up OBS profile with OBS closed; use disposable targets and a local RTMP sin
 | RT-029 | Disable/delete disposable targets, stream simultaneously to Twitch and YouTube horizontally. | Existing working configuration unchanged. |
 
 Repeat RT-014–RT-020, and test active legacy bitrate-only edits, idle canvas edits, active-target deletion/import, start-all and stop-all hotkeys, and switching between supported protocols where practical. No claim of local compilation or runtime validation is made.
+
+## Transient encoder initialization regression (third review)
+
+Only synthetic unavailable entries are tagged for cleanup. Both missing/unsupported encoders and temporary creation failures use the same placeholder helper. Supported entries remain selectable. Selecting the same supported encoder from its unavailable placeholder retries creation without saving empty video properties over the existing encoder parameters; target-specific non-video edits still save normally.
+
+| ID | Procedure | Expected |
+|---|---|---|
+| RT-030 | With a disposable native target, inject a temporary failure at the editor's obs_video_encoder_create call (debugger or local test-only build). | Supported encoder remains listed alongside a separate unavailable placeholder. |
+| RT-031 | Reload/revisit the target while failure persists. | Exactly one synthetic placeholder; supported entry still present. |
+| RT-032 | Remove the failure and select the original supported entry. | Encoder creation retried; normal properties restored; saved video settings retained. |
+| RT-033 | While failure persists, accept without editing and compare the privately exported video config against its original. | ID, encoder ID, canvas and encoder parameters unchanged. |
+
+Use a disposable configuration and do not publish exported stream credentials. Fault-injection tests are pending; a missing encoder ID alone does not exercise the temporary creation failure branch. Package version remains preview3.

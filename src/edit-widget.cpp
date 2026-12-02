@@ -644,7 +644,18 @@ public:
     void ConnectWidgetSignals()
     {
         QObject::connect(venc_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this](){
+            const bool wasUnavailable = unavailableVideoEncoder_;
             unavailableVideoEncoder_ = venc_->currentData(UnavailableEncoderRole).toBool();
+            auto saved = config_->videoConfig ? globalConfig_.FindVideoConfig(*config_->videoConfig) : nullptr;
+            if (wasUnavailable && !unavailableVideoEncoder_ && saved
+                && saved->encoderId == tostdu8(venc_->currentData().toString())) {
+                // Retry the same encoder without overwriting its saved params
+                // with the empty properties widget left by the failed load.
+                unavailableVideoEncoder_ = true;
+                SaveConfig();
+                LoadConfig();
+                return;
+            }
             SaveConfig();
             LoadConfig();
             UpdateUI();
@@ -1090,6 +1101,18 @@ public:
         syncStop_->setChecked(target.syncStop);
     }
 
+    // Only synthetic entries carry this role. Supported encoder entries
+    // must survive a transient failure so loading or selecting them can retry.
+    void SelectUnavailableVideoEncoder(const QString& encoderId)
+    {
+        unavailableVideoEncoder_ = true;
+        venc_->addItem(QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
+            .arg(encoderId), encoderId);
+        const int idx = venc_->count() - 1;
+        venc_->setItemData(idx, true, UnavailableEncoderRole);
+        venc_->setCurrentIndex(idx);
+    }
+
     using IdOrVideoConfig = std::variant<std::string_view, VideoEncoderConfig*>;
     void LoadVideoConfig(IdOrVideoConfig idOrConfig) {
         VideoEncoderConfig* pconfig = nullptr;
@@ -1113,12 +1136,7 @@ public:
             if (pconfig && idx <= max_video_encoder_placeholder_index) {
                 // The saved encoder may be missing or unsupported by the
                 // current protocol. Keep its identity and native selection.
-                unavailableVideoEncoder_ = true;
-                venc_->addItem(QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
-                    .arg(encoderId), encoderId);
-                idx = venc_->count() - 1;
-                venc_->setItemData(idx, true, UnavailableEncoderRole);
-                venc_->setCurrentIndex(idx);
+                SelectUnavailableVideoEncoder(encoderId);
             } else if (idx > max_video_encoder_placeholder_index)
                 venc_->setCurrentIndex(idx);
             else {
@@ -1166,10 +1184,7 @@ public:
         {
             auto encoder = obs_video_encoder_create(config.encoderId.c_str(), ("tmp_video_encoder_" + config_->id + "_" + config.id).c_str(), from_json(config.encoderParams), nullptr);
             if (!encoder) {
-                unavailableVideoEncoder_ = true;
-                venc_->setItemData(venc_->currentIndex(), true, UnavailableEncoderRole);
-                venc_->setItemText(venc_->currentIndex(), QString::fromUtf8(obs_module_text("UnavailableVideoEncoder"))
-                    .arg(QString::fromStdString(config.encoderId)));
+                SelectUnavailableVideoEncoder(QString::fromStdString(config.encoderId));
                 videoEncoderSettings_->ClearProperties();
                 return;
             }
