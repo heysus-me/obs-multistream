@@ -243,6 +243,7 @@ class EditTargetPanelImpl: public EditTargetPanel
     QComboBox* protocolSelector_ = 0;
     QComboBox* venc_ = 0;
     QComboBox* v_scene_ = 0;
+    QComboBox* v_canvas_ = 0;
     QLineEdit* v_resolution_ = 0;
     QComboBox* v_fpsdenumerator_ = 0;
     QLabel* v_share_notify_ = 0;
@@ -512,6 +513,11 @@ public:
                     }
                     ++currow;
                     {
+                        encLayout->addWidget(new QLabel(obs_module_text("NativeCanvas"), gp), currow, 0);
+                        encLayout->addWidget(v_canvas_ = new QComboBox(gp), currow, 1);
+                    }
+                    ++currow;
+                    {
                         int curcol = 0;
                         encLayout->addWidget(new QLabel(obs_module_text("Scene"), gp), currow, curcol++);
                         encLayout->addWidget(v_scene_ = new QComboBox(gp), currow, curcol++);
@@ -609,6 +615,7 @@ public:
         LoadFPSDenumerator();
         LoadEncoders();
         LoadScenes();
+        LoadCanvases();
 
         LoadConfig();
         ConnectWidgetSignals();
@@ -622,7 +629,7 @@ public:
         // child teardown can fire focus/layout callbacks that use them. Delete
         // the children here, while every member is still alive.
         onContentSizeChanged_ = nullptr;
-        for (auto combo : { venc_, aenc_, v_scene_, protocolSelector_ })
+        for (auto combo : { venc_, aenc_, v_scene_, v_canvas_, protocolSelector_ })
             combo->blockSignals(true);
 
         for (auto child : findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
@@ -639,6 +646,9 @@ public:
         QObject::connect(aenc_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this](){
             SaveConfig();
             LoadConfig();
+            UpdateUI();
+        });
+        QObject::connect(v_canvas_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
             UpdateUI();
         });
         QObject::connect(v_scene_, (void (QComboBox::*)(int)) &QComboBox::currentIndexChanged, [this]() {
@@ -759,6 +769,49 @@ public:
         }
     }
 
+    void LoadCanvases()
+    {
+        const QSignalBlocker blocker(v_canvas_);
+        v_canvas_->clear();
+        v_canvas_->addItem(obs_module_text("LegacyCanvas"), QString());
+        obs_frontend_canvas_list list = {};
+        obs_frontend_get_canvases(&list);
+        std::unordered_map<std::string, size_t> counts;
+        std::vector<std::string> names;
+        for (size_t i = 0; i < list.canvases.num; ++i) {
+            auto canvas = list.canvases.array[i];
+            if (!canvas || obs_canvas_removed(canvas))
+                continue;
+            const char* name = obs_canvas_get_name(canvas);
+            if (name && *name) {
+                if (++counts[name] == 1)
+                    names.emplace_back(name);
+            }
+        }
+        obs_frontend_canvas_list_free(&list);
+        for (const auto& name : names) {
+            if (counts[name] == 1)
+                v_canvas_->addItem(QString::fromStdString(name), QString::fromStdString(name));
+        }
+    }
+
+    void SelectCanvas(const std::optional<std::string>& name)
+    {
+        LoadCanvases();
+        const QSignalBlocker blocker(v_canvas_);
+        if (!name) {
+            v_canvas_->setCurrentIndex(0);
+            return;
+        }
+        auto value = QString::fromStdString(*name);
+        int idx = v_canvas_->findData(value);
+        if (idx <= 0) {
+            v_canvas_->addItem(QString::fromUtf8(obs_module_text("MissingCanvas")).arg(value), value);
+            idx = v_canvas_->count() - 1;
+        }
+        v_canvas_->setCurrentIndex(idx);
+    }
+
     void UpdateUI()
     {
         auto newProtocolIndex = protocolSelector_->findData(QString::fromUtf8(config_->protocol));
@@ -777,7 +830,7 @@ public:
         }
         else
         {
-            v_scene_->setEnabled(true);
+            v_scene_->setEnabled(v_canvas_->currentIndex() == 0);
             v_resolution_->setEnabled(true);
             v_fpsdenumerator_->setEnabled(true);
         }
@@ -863,6 +916,8 @@ public:
         }
 
         venc_->setEnabled(!targetIsActive && !videoConfigIsActive);
+        v_canvas_->setEnabled(!targetIsActive && !videoConfigIsActive && venc_->currentData().isValid()
+            && !IsSpecialEncoder(venc_->currentData().toString().toStdString()));
         aenc_->setEnabled(!targetIsActive && !audioConfigIsActive);
     }
 
@@ -913,7 +968,12 @@ public:
         it->id = *config_->videoConfig;
         it->encoderId = tostdu8(venc_->currentData().toString());
 
-        if (v_scene_->currentIndex() > 0)
+        if (v_canvas_->currentIndex() > 0)
+            it->canvasName = tostdu8(v_canvas_->currentData().toString());
+        else
+            it->canvasName.reset();
+
+        if (!it->canvasName && v_scene_->currentIndex() > 0)
             it->outputScene = tostdu8(v_scene_->currentData().toString());
         else
             it->outputScene.reset();
@@ -1029,6 +1089,7 @@ public:
                     idx = 0;
                 venc_->setCurrentIndex(idx);
                 videoEncoderSettings_->ClearProperties();
+                SelectCanvas(std::nullopt);
                 return;
             }
         }
@@ -1038,6 +1099,7 @@ public:
             return;
 
         auto& config = *pconfig;
+        SelectCanvas(config.canvasName);
 
         if (config.outputScene.has_value()) {
             auto idx = v_scene_->findData(QString::fromUtf8(*config.outputScene));
