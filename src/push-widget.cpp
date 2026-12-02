@@ -323,7 +323,9 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
     {
         // Scoped preview: audited provider, unscaled x264, main stream
         // active during asynchronous native encoder initialization.
-        if (*config.canvasName != "Aitum Vertical" || config.encoderId != "obs_x264"
+        if (config.id.empty() || config.id == OBS_STREAMING_ENC_PLACEHOLDER
+            || config.id == OBS_RECORDING_ENC_PLACEHOLDER
+            || *config.canvasName != "Aitum Vertical" || config.encoderId != "obs_x264"
             || config.fpsDenumerator != 1 || config.outputScene.has_value()) {
             SetMsg(obs_module_text("Error.NativeCanvasUnsupported"));
             return false;
@@ -616,6 +618,8 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             return enc.Get();
         } else {
             OBSEncoderAutoRelease enc = obs_get_encoder_by_name(VideoEncoderName().c_str());
+            if (native_canvas_ && enc)
+                return {};
             if (!enc) {
                 auto& global = GlobalMultiOutputConfig();
                 auto videoConfig = global.FindVideoConfig(config_id);
@@ -1061,6 +1065,16 @@ public:
         {
             SetMsg(obs_module_text(native_canvas_ ? "Error.NativeCanvasBinding" : "Error.SceneNotExist"));
             return;
+        }
+
+        if (native_canvas_) {
+            auto encoder = obs_output_get_video_encoder(output_);
+            if (using_main_video_encoder_ || !encoder || !NativeCanvasUsable()
+                || !obs_frontend_streaming_active() || !obs_video_active()
+                || obs_encoder_parent_video(encoder) != native_video_) {
+                SetMsg(obs_module_text("Error.NativeCanvasBinding"));
+                return;
+            }
         }
 
         isBusy_ = true;
