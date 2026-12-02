@@ -407,15 +407,23 @@ public:
             if (!before)
                 continue;
             auto oldVideo = before->videoConfig ? global.FindVideoConfig(*before->videoConfig) : nullptr;
-            // A deleted busy target would be retained by the existing apply
-            // path. Check its shared configuration even when it is absent.
+            // Model the effective config after the existing retention path:
+            // omitted busy targets keep their old reference and recover a
+            // missing encoder config, but an imported config with the same
+            // ID takes precedence and must still be checked.
             const auto& nextId = after ? after->videoConfig : before->videoConfig;
             auto newVideo = nextId ? edited.FindVideoConfig(*nextId) : nullptr;
+            if (!after && !newVideo)
+                newVideo = oldVideo;
+
+            // Legacy scene changes already have a supported live-update
+            // path in UpdateSceneView. They do not change canvas identity.
+            // Continue rejecting encoder replacement and native canvas
+            // changes while the affected output is active.
             const bool sourceChanged = before->videoConfig != nextId
                 || bool(oldVideo) != bool(newVideo)
                 || (oldVideo && newVideo
                     && (oldVideo->canvasName != newVideo->canvasName
-                        || oldVideo->outputScene != newVideo->outputScene
                         || oldVideo->encoderId != newVideo->encoderId));
             if (sourceChanged)
                 blockedTargets.push_back(QString::fromUtf8(before->name.c_str()));

@@ -1,6 +1,6 @@
 # MS-006 preview3 — activity and unavailable encoder regression
 
-Source changes reject the entire edit transaction before widget detachment or global configuration mutation if a busy target's video configuration ID, encoder ID, canvas or scene changes. Shared configs are checked through every busy target, including targets omitted from an import. Start and stop calls from non-UI threads are queued onto the owning Qt thread; global hotkeys enumerate widgets on that thread. The UI snapshot is advisory. Existing outputs are not stopped automatically.
+Source changes reject the entire edit transaction before widget detachment or global configuration mutation if a busy target's video configuration ID, encoder ID, or canvas changes, or a referenced video config appears/disappears. Legacy scene-only changes retain the existing live scene-update behavior. Shared configs are checked through every busy target, including targets omitted from an import. For an omitted busy target, a missing encoder config is treated as its old config because the application path restores it; an imported config with a matching ID is checked as supplied. Start and stop calls from non-UI threads are queued onto the owning Qt thread; global hotkeys enumerate widgets on that thread. The UI snapshot is advisory. Existing outputs are not stopped automatically.
 
 An unavailable video encoder is displayed with its original ID, canvas and other saved values; its configuration is not written while the unavailable entry is selected. Explicitly choosing a replacement is permitted. Native selections still fail closed at startup. No native encoder binding is implemented.
 
@@ -34,3 +34,15 @@ Only synthetic unavailable entries are tagged for cleanup. Both missing/unsuppor
 | RT-033 | While failure persists, accept without editing and compare the privately exported video config against its original. | ID, encoder ID, canvas and encoder parameters unchanged. |
 
 Use a disposable configuration and do not publish exported stream credentials. Fault-injection tests are pending; a missing encoder ID alone does not exercise the temporary creation failure branch. Package version remains preview3.
+
+## Fourth review — preserve legacy live behavior and unrelated imports
+
+| ID | Procedure | Expected |
+|---|---|---|
+| RT-034 | On a disposable active legacy target already using an explicit scene view, change only its output scene to another existing scene without changing encoder or canvas. | Configuration accepted and existing live scene-view update path switches scenes; no active-source warning. |
+| RT-035 | While a disposable legacy output is busy, import a configuration containing only unrelated targets and encoder IDs, then accept. | Import accepted; existing busy target and its old encoder config retained, existing deletion notice shown; output uninterrupted. |
+| RT-036 | Repeat RT-035 but include a different target referencing the active target's encoder config ID with a native canvas selection. | Transaction rejected before applying changes; original busy output and config retained. |
+| RT-037 | Repeat with the same imported shared ID and a different encoder type. | Transaction rejected; no active encoder replacement. |
+| RT-038 | With all affected targets idle, import a native canvas config and save. | Import accepted; native start remains blocked. |
+
+Repeat RT-021–RT-023 to verify the live-activity guard still protects both direct and shared native selections. These checks are manual and pending; no new build or runtime pass is asserted. The guard deliberately retains restrictions on active video configuration ID/type changes and missing references; only the legacy scene-only restriction and false rejection for restored omitted configs are removed.
