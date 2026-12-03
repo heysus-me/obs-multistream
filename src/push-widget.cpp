@@ -7,6 +7,7 @@
 #include <optional>
 #include <tuple>
 #include <thread>
+#include <system_error>
 #include <utility>
 #include <unordered_map>
 #include "push-widget.h"
@@ -354,6 +355,7 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
         if (!nativeMediaLease_)
             return false;
         obs_output_set_media(nativeMediaLease_, native_video_, obs_get_audio());
+        obs_output_set_mixer(nativeMediaLease_, 0);
         return obs_output_start(nativeMediaLease_)
             && obs_output_active(nativeMediaLease_)
             && obs_canvas_video_active(native_canvas_.get());
@@ -1521,46 +1523,46 @@ public:
 
     void CompleteStopped(int code, const QString& reason = {})
     {
-            // Cleared on the UI thread, together with the rest of the
-            // cleanup, so the widget isn't considered idle (and deleted)
-            // while this lambda is still queued.
-            isBusy_ = false;
-            isStarting_ = false;
-            isConnecting_ = false;
-            isReconnecting_ = false;
-            lastErrorCode_ = code;
-            ResetInfo();
-            timer_->stop();
+        // Cleared on the UI thread, together with the rest of the
+        // cleanup, so the widget isn't considered idle (and deleted)
+        // while this lambda is still queued.
+        isBusy_ = false;
+        isStarting_ = false;
+        isConnecting_ = false;
+        isReconnecting_ = false;
+        lastErrorCode_ = code;
+        ResetInfo();
+        timer_->stop();
 
-            btn_->setText(obs_module_text("Btn.Start"));
-            btn_->setEnabled(true);
-            SetMsg(u8"");
+        btn_->setText(obs_module_text("Btn.Start"));
+        btn_->setEnabled(true);
+        SetMsg(u8"");
 
-            switch(code)
-            {
-                case 0:
-                    SetMsg(u8"");
-                    break;
-                case -1:
-                    SetMsg(obs_module_text("Error.WrongRTMPUrl"));
-                    break;
-                case -2:
-                    SetMsg(obs_module_text("Error.ServerConnect"));
-                    break;
-                case -3:
-                    SetMsg(obs_module_text("Error.ServerHandshake"));
-                    break;
-                case -4:
-                    SetMsg(obs_module_text("Error.ServerRefuse"));
-                    break;
-                default:
-                    SetMsg(obs_module_text("Error.Unknown"));
-                    break;
-            }
+        switch(code)
+        {
+            case 0:
+                SetMsg(u8"");
+                break;
+            case -1:
+                SetMsg(obs_module_text("Error.WrongRTMPUrl"));
+                break;
+            case -2:
+                SetMsg(obs_module_text("Error.ServerConnect"));
+                break;
+            case -3:
+                SetMsg(obs_module_text("Error.ServerHandshake"));
+                break;
+            case -4:
+                SetMsg(obs_module_text("Error.ServerRefuse"));
+                break;
+            default:
+                SetMsg(obs_module_text("Error.Unknown"));
+                break;
+        }
 
-            if (!reason.isEmpty())
-                SetMsg(reason);
-            UpdateStatusDot(true);
+        if (!reason.isEmpty())
+            SetMsg(reason);
+        UpdateStatusDot(true);
     }
 
     void OnStopped(int code) override
