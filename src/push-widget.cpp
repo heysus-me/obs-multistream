@@ -15,9 +15,10 @@
 #include "protocols.h"
 
 #include "obs.hpp"
+#include "media-io/audio-io.h"
 
-// Local, non-network AV capture holds the actual canvas mix and global audio
-// active across connection setup and asynchronous RTMP teardown. In OBS 33,
+// Local, non-network video capture holds the actual canvas mix active across
+// connection setup and asynchronous RTMP teardown. Audio is pinned separately. In OBS 33,
 // raw capture increments the mix's raw_active counter; reset_video and
 // canvas_reset_video refuse while that counter is nonzero.
 static constexpr const char* NativeLeaseOutputId = "multi_rtmp_native_media_lease";
@@ -26,7 +27,7 @@ void RegisterNativeMediaLeaseOutput()
 {
     obs_output_info info = {};
     info.id = NativeLeaseOutputId;
-    info.flags = OBS_OUTPUT_AV;
+    info.flags = OBS_OUTPUT_VIDEO;
     info.get_name = [](void*) -> const char* { return "Multi RTMP native media lease"; };
     info.create = [](obs_data_t*, obs_output_t* output) -> void* { return output; };
     info.destroy = [](void*) {};
@@ -37,7 +38,7 @@ void RegisterNativeMediaLeaseOutput()
         obs_output_end_data_capture(static_cast<obs_output_t*>(data));
     };
     info.raw_video = [](void*, video_data*) {};
-    info.raw_audio = [](void*, audio_data*) {};
+    // Audio uses an explicit checked audio_output_connect below.
     obs_register_output(&info);
 }
 
@@ -337,6 +338,8 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
     QTimer* nativeGuardTimer_ = nullptr;
     std::atomic_uint64_t outputGeneration_{0};
     obs_output_t* nativeMediaLease_ = nullptr;
+    audio_t* nativeAudioLease_ = nullptr;
+    static void DiscardLeaseAudio(void*, size_t, struct audio_data*) {}
     std::thread nativeTeardown_;
     std::atomic_bool nativeTeardownDone_{false};
     bool nativeStopping_ = false; // UI thread; busy until resources are drained
@@ -354,11 +357,19 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             "multi-rtmp-native-media-lease", nullptr, nullptr);
         if (!nativeMediaLease_)
             return false;
-        obs_output_set_media(nativeMediaLease_, native_video_, obs_get_audio());
-        obs_output_set_mixer(nativeMediaLease_, 0);
-        return obs_output_start(nativeMediaLease_)
-            && obs_output_active(nativeMediaLease_)
-            && obs_canvas_video_active(native_canvas_.get());
+        obs_output_set_media(nativeMediaLease_, native_video_, nullptr);
+        if (!obs_output_start(nativeMediaLease_)
+            || !obs_output_active(nativeMediaLease_)
+            || !obs_canvas_video_active(native_canvas_.get()))
+            return false;
+
+        // libobs raw AV output start ignores audio_output_connect's result.
+        // Own a checked direct connection instead; keep it until RTMP drains.
+        auto audio = obs_get_audio();
+        if (!audio || !audio_output_connect(audio, 0, nullptr, DiscardLeaseAudio, this))
+            return false;
+        nativeAudioLease_ = audio;
+        return true;
     }
 
     void ReleaseNativeMediaLease()
@@ -370,6 +381,10 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
                 obs_output_force_stop(nativeMediaLease_);
             obs_output_release(nativeMediaLease_);
             nativeMediaLease_ = nullptr;
+        }
+        if (nativeAudioLease_) {
+            audio_output_disconnect(nativeAudioLease_, 0, DiscardLeaseAudio, this);
+            nativeAudioLease_ = nullptr;
         }
         native_video_ = nullptr;
         native_canvas_.reset();
@@ -1213,6 +1228,7 @@ public:
             if (using_main_video_encoder_ || !encoder || !NativeCanvasUsable()
                 || !obs_frontend_streaming_active() || !obs_video_active()
                 || !nativeMediaLease_ || !obs_output_active(nativeMediaLease_)
+                || !nativeAudioLease_ || nativeAudioLease_ != obs_get_audio()
                 || !obs_canvas_video_active(native_canvas_.get())
                 || obs_encoder_parent_video(encoder) != native_video_) {
                 SetMsg(obs_module_text("Error.NativeCanvasBinding"));

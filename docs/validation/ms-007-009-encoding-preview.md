@@ -36,3 +36,5 @@ Copilot discussion_r4777928136 is valid: OBS 33 RTMP stop and destroy both may j
 ## Review remediation — pre-profile-change barrier
 
 Copilot discussion_r4778138390: verified OBS 33.0.0 frontend/widgets/OBSBasic_Profiles.cpp emits PROFILE_CHANGING before ActivateProfile; ResetProfileData calls ResetVideo before PROFILE_CHANGED. Added PROFILE_CHANGING to the native destruction barrier, which joins a pending worker and releases the lease before profile activation. PROFILE_CHANGED remains a fallback. N18 is pending; use disposable profiles and ingest. Intentional blocking drain during profile change remains a preview limitation, unlike ordinary main stop.
+
+Manual review follow-up: N17 additionally verifies explicit checked audio lease acquisition and release, including fail-closed behavior if the audio connection cannot be established. OBS 33 raw output startup does not report internal audio-connect failure, so audio is connected separately using the public `audio_output_connect` API. Test failure injection only if practical; do not mark it passed without evidence.
