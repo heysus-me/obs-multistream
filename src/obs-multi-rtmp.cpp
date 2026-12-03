@@ -576,6 +576,7 @@ bool obs_module_load()
         s_service.uiThread_ = QThread::currentThread();
     });
 
+    RegisterNativeMediaLeaseOutput();
     auto dock = new MultiOutputWidget();
     dock->setObjectName("obs-multi-rtmp-dock");
     if (!obs_frontend_add_dock_by_id("obs-multi-rtmp-dock", obs_module_text("Title"), dock))

@@ -27,3 +27,6 @@ public:
 };
 
 PushWidget* createPushWidget(const std::string& targetId, QWidget* parent = 0);
+
+// Register the private-purpose raw AV lease output during module loading.
+void RegisterNativeMediaLeaseOutput();
