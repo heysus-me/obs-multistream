@@ -21,6 +21,7 @@ All gates pending. Keep MS-006 preview3 rollback package and private profile bac
 | N16 | Stall disposable RTMP handshake, stop main/native or disable target; verify UI remains responsive, Stopping prevents restart, canvas/video/audio protected until drain, and no orphan output; repeat with exit/profile/collection barrier |
 | N17 | Verify local media lease activates native mix before network start, releases after failure/stop, rejects another active native output and does not prevent subsequent idle video reset; check no additional network connection and measure overhead |
 | N15 | Stop during pending start/reconnect callbacks; after teardown, drain the UI queue and verify no stale Streaming/Reconnecting state, status timer restart or old stop event affecting a replacement output |
+| N18 | With a disposable stalled native RTMP connection, stop main then switch to a test profile with different video settings while native teardown is pending. PROFILE_CHANGING must drain the worker and release the lease before ResetVideo; confirm new profile dimensions/FPS actually apply, no CURRENTLY_ACTIVE reset failure, and no orphan output. Also switch profiles after normal teardown. |
 
 Configure main OBS x264 CBR 30 FPS, horizontal YouTube reuse main encoders or independent, vertical Aitum Vertical independent x264, blank resolution or exact dimensions, 1x FPS, CBR 6000 kbps starting point, keyframe 2 s, veryfast; reuse main audio or independent AAC. Enable sync start/stop for both YouTube targets. Disable provider's own stream start to avoid duplicate ingest. Use distinct keys; no credentials in diagnostics. No native video lifetime guarantee for arbitrary providers, and no runtime pass claimed.
 
@@ -31,3 +32,7 @@ Copilot PR #3 finding (discussion_r4776890178): advancing the generation before 
 ## Review remediation — asynchronous teardown
 
 Copilot discussion_r4777928136 is valid: OBS 33 RTMP stop and destroy both may join connecting thread. Native normal stop/drain moves to a joinable worker; UI disconnects all callbacks before advancing generation and detaching resources. Local raw AV lease stays active until output/service released and worker joined. N16 and N17 remain pending; use a disposable stalled ingest and never production credentials. Destructive lifecycle events intentionally wait for drain. Native requires RTMP, no stream delay, exclusive initially inactive canvas video and the main stream active at start. Provider's own vertical stream/record/replay/virtual camera must be stopped. Legacy horizontal stop path remains unchanged.
+
+## Review remediation — pre-profile-change barrier
+
+Copilot discussion_r4778138390: verified OBS 33.0.0 frontend/widgets/OBSBasic_Profiles.cpp emits PROFILE_CHANGING before ActivateProfile; ResetProfileData calls ResetVideo before PROFILE_CHANGED. Added PROFILE_CHANGING to the native destruction barrier, which joins a pending worker and releases the lease before profile activation. PROFILE_CHANGED remains a fallback. N18 is pending; use disposable profiles and ingest. Intentional blocking drain during profile change remains a preview limitation, unlike ordinary main stop.

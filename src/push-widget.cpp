@@ -1272,6 +1272,8 @@ public:
                 || ev == OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN
                 || ev == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING
                 || ev == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP
+                // Profile activation resets video before PROFILE_CHANGED.
+                || ev == OBS_FRONTEND_EVENT_PROFILE_CHANGING
                 || ev == OBS_FRONTEND_EVENT_PROFILE_CHANGED
                 || ev == OBS_FRONTEND_EVENT_PROFILE_LIST_CHANGED;
             if (destructionBarrier || ev == OBS_FRONTEND_EVENT_STREAMING_STOPPING
