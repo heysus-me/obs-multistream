@@ -1,6 +1,6 @@
 # MS-007–009 encoding preview validation
 
-All gates pending. Keep MS-006 preview3 rollback package and private profile backup. Review before building.
+Personal-use functional acceptance recorded below (2026-12-03). The original N01–N18 matrix remains the detailed validation specification; only demonstrated behavior is credited, not every subcondition of those gates. Keep MS-006 preview3 rollback package and private profile backup.
 
 | ID | Gate |
 |---|---|
@@ -23,7 +23,7 @@ All gates pending. Keep MS-006 preview3 rollback package and private profile bac
 | N15 | Stop during pending start/reconnect callbacks; after teardown, drain the UI queue and verify no stale Streaming/Reconnecting state, status timer restart or old stop event affecting a replacement output |
 | N18 | With a disposable stalled native RTMP connection, stop main then switch to a test profile with different video settings while native teardown is pending. PROFILE_CHANGING must drain the worker and release the lease before ResetVideo; confirm new profile dimensions/FPS actually apply, no CURRENTLY_ACTIVE reset failure, and no orphan output. Also switch profiles after normal teardown. |
 
-Configure main OBS x264 CBR 30 FPS, horizontal YouTube reuse main encoders or independent, vertical Aitum Vertical independent x264, blank resolution or exact dimensions, 1x FPS, CBR 6000 kbps starting point, keyframe 2 s, veryfast; reuse main audio or independent AAC. Enable sync start/stop for both YouTube targets. Disable provider's own stream start to avoid duplicate ingest. Use distinct keys; no credentials in diagnostics. No native video lifetime guarantee for arbitrary providers, and no runtime pass claimed.
+Configure main OBS x264 CBR 30 FPS, horizontal YouTube reuse main encoders or independent, vertical Aitum Vertical independent x264, blank resolution or exact dimensions, 1x FPS, CBR 6000 kbps starting point, keyframe 2 s, veryfast; reuse main audio or independent AAC. Enable sync start/stop for both YouTube targets. Disable provider's own stream start to avoid duplicate ingest. Use distinct keys; no credentials in diagnostics. No native video lifetime guarantee for arbitrary providers, and no comprehensive runtime pass claimed.
 
 ## Review remediation — callback generation ordering
 
@@ -38,3 +38,24 @@ Copilot discussion_r4777928136 is valid: OBS 33 RTMP stop and destroy both may j
 Copilot discussion_r4778138390: verified OBS 33.0.0 frontend/widgets/OBSBasic_Profiles.cpp emits PROFILE_CHANGING before ActivateProfile; ResetProfileData calls ResetVideo before PROFILE_CHANGED. Added PROFILE_CHANGING to the native destruction barrier, which joins a pending worker and releases the lease before profile activation. PROFILE_CHANGED remains a fallback. N18 is pending; use disposable profiles and ingest. Intentional blocking drain during profile change remains a preview limitation, unlike ordinary main stop.
 
 Manual review follow-up: N17 additionally verifies explicit checked audio lease acquisition and release, including fail-closed behavior if the audio connection cannot be established. OBS 33 raw output startup does not report internal audio-connect failure, so audio is connected separately using the public `audio_output_connect` API. Test failure injection only if practical; do not mark it passed without evidence.
+
+## Operator acceptance — preview1 (2026-12-03)
+
+Tested package: `obs-multi-rtmp 0.8.0.0+adfree.3~preview1` on the operator's OBS 33 Ubuntu workstation. Intended source revision `43a9748fff00efba995e88642eb3cb38a5399de1`; build success and package installation reported by operator, exact local SHA and binary linkage not independently captured. CPack and APT simulation output confirmed upgrade of the existing plugin without removals or OBS downgrade.
+
+| ID | Functional acceptance | Disposition |
+|---|---|---|
+| AT-001 | Installation and startup | PASS — operator confirmed |
+| AT-002 | Horizontal streaming regression | PASS — operator confirmed |
+| AT-003 | Native vertical streaming to YouTube | PASS — operator confirmed |
+| AT-004 | Three simultaneous streams (Twitch + horizontal and vertical YouTube) | PASS — operator confirmed |
+| AT-005 | Synchronized startup and shutdown using main OBS controls | PASS — operator confirmed |
+| AT-006 | Independent vertical stop and restart | PASS — operator confirmed |
+| AT-007 | Connection failure and teardown | ACCEPTED / WAIVED — operator requested marking good; no execution evidence supplied |
+| AT-008 | Configuration persistence after restart | PASS — operator confirmed |
+
+All eight criteria accepted for personal use (seven operator-confirmed passes, one waiver). Detailed bad-ingest, stalled-handshake, callback-race, media-lease failure injection, destructive lifecycle, and performance/soak subtests remain unverified unless directly covered by the above results. No full N01–N18 pass claimed. Native preview scope and shutdown/profile blocking-drain limitations remain applicable.
+
+Observed packaging defect: installed locale INI files were not readable by the regular OBS user; internal translation keys appeared on buttons. Operator confirmed correction after normalizing plugin data directory permissions to 0755 and regular files to 0644 on the installed Multistream and Vertical Canvas plugins. Permanent packaging correction deferred to MS-011; do not treat the original package as fixed. Multistream Stop all affects additional targets only, not the main OBS stream, as intended. Clarifying button labels is a proposed UI improvement, not an implemented change.
+
+MS-007–009 functional scope accepted for personal use; full production qualification remains outside this acceptance. PR #3 merge is a separate action.
