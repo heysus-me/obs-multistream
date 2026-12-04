@@ -6,12 +6,41 @@
 #include <mutex>
 #include <optional>
 #include <tuple>
+#include <thread>
+#include <system_error>
+#include <utility>
 #include <unordered_map>
 #include "push-widget.h"
 #include "output-config.h"
 #include "protocols.h"
 
 #include "obs.hpp"
+#include "media-io/audio-io.h"
+
+// Local, non-network video capture holds the actual canvas mix active across
+// connection setup and asynchronous RTMP teardown. Audio is pinned separately. In OBS 33,
+// raw capture increments the mix's raw_active counter; reset_video and
+// canvas_reset_video refuse while that counter is nonzero.
+static constexpr const char* NativeLeaseOutputId = "multi_rtmp_native_media_lease";
+
+void RegisterNativeMediaLeaseOutput()
+{
+    obs_output_info info = {};
+    info.id = NativeLeaseOutputId;
+    info.flags = OBS_OUTPUT_VIDEO;
+    info.get_name = [](void*) -> const char* { return "Multi RTMP native media lease"; };
+    info.create = [](obs_data_t*, obs_output_t* output) -> void* { return output; };
+    info.destroy = [](void*) {};
+    info.start = [](void* data) {
+        return obs_output_begin_data_capture(static_cast<obs_output_t*>(data), 0);
+    };
+    info.stop = [](void* data, uint64_t) {
+        obs_output_end_data_capture(static_cast<obs_output_t*>(data));
+    };
+    info.raw_video = [](void*, video_data*) {};
+    // Audio uses an explicit checked audio_output_connect below.
+    obs_register_output(&info);
+}
 
 static nlohmann::json OBSDataToJson(obs_data_t* data)
 {
@@ -304,6 +333,206 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
     bool using_main_video_encoder_ = false;
     bool using_main_audio_encoder_ = false;
     std::shared_ptr<SharedSceneView> scene_view_;
+    std::shared_ptr<obs_canvas_t> native_canvas_;
+    video_t* native_video_ = nullptr;
+    QTimer* nativeGuardTimer_ = nullptr;
+    std::atomic_uint64_t outputGeneration_{0};
+    obs_output_t* nativeMediaLease_ = nullptr;
+    audio_t* nativeAudioLease_ = nullptr;
+    static void DiscardLeaseAudio(void*, size_t, struct audio_data*) {}
+    std::thread nativeTeardown_;
+    std::atomic_bool nativeTeardownDone_{false};
+    bool nativeStopping_ = false; // UI thread; busy until resources are drained
+    QString nativeStopMessage_;
+    int nativeStopCode_ = 0;
+
+    bool AcquireNativeMediaLease()
+    {
+        // An inactive mix lets us verify that our own capture established the
+        // activity pin. Only one native output/provider capture is supported.
+        if (!native_canvas_ || !native_video_ || !obs_get_audio()
+            || obs_canvas_video_active(native_canvas_.get()))
+            return false;
+        nativeMediaLease_ = obs_output_create(NativeLeaseOutputId,
+            "multi-rtmp-native-media-lease", nullptr, nullptr);
+        if (!nativeMediaLease_)
+            return false;
+        obs_output_set_media(nativeMediaLease_, native_video_, nullptr);
+        if (!obs_output_start(nativeMediaLease_)
+            || !obs_output_active(nativeMediaLease_)
+            || !obs_canvas_video_active(native_canvas_.get()))
+            return false;
+
+        // libobs raw AV output start ignores audio_output_connect's result.
+        // Own a checked direct connection instead; keep it until RTMP drains.
+        auto audio = obs_get_audio();
+        if (!audio || !audio_output_connect(audio, 0, nullptr, DiscardLeaseAudio, this))
+            return false;
+        nativeAudioLease_ = audio;
+        return true;
+    }
+
+    void ReleaseNativeMediaLease()
+    {
+        // On UI thread, after RTMP output/service have been drained, so a
+        // subsequent reset cannot invalidate media still used by that output.
+        if (nativeMediaLease_) {
+            if (obs_output_active(nativeMediaLease_))
+                obs_output_force_stop(nativeMediaLease_);
+            obs_output_release(nativeMediaLease_);
+            nativeMediaLease_ = nullptr;
+        }
+        if (nativeAudioLease_) {
+            audio_output_disconnect(nativeAudioLease_, 0, DiscardLeaseAudio, this);
+            nativeAudioLease_ = nullptr;
+        }
+        native_video_ = nullptr;
+        native_canvas_.reset();
+    }
+
+    static void DrainNativeOutput(obs_output_t* output, obs_service_t* service, bool force)
+    {
+        if (output) {
+            // Initial RTMP connect is not necessarily reported as active.
+            // The force-stop and release may both join its network thread.
+            if (force || obs_output_active(output))
+                obs_output_force_stop(output);
+            obs_output_release(output);
+        }
+        if (service)
+            obs_service_release(service);
+    }
+
+    void FinishNativeTeardown()
+    {
+        if (!nativeStopping_)
+            return;
+        if (nativeTeardown_.joinable())
+            nativeTeardown_.join();
+        nativeGuardTimer_->stop();
+        ReleaseNativeMediaLease();
+        nativeStopping_ = false;
+        CompleteStopped(nativeStopCode_, nativeStopMessage_);
+    }
+
+    void BeginNativeTeardown(QString reason, int code, bool force)
+    {
+        if (!native_canvas_ || nativeStopping_)
+            return;
+        nativeStopping_ = true;
+        nativeTeardownDone_ = false;
+        nativeStopMessage_ = std::move(reason);
+        nativeStopCode_ = code;
+        timer_->stop();
+        btn_->setText(obs_module_text("Status.Stopping"));
+        btn_->setEnabled(false);
+        SetMsg(obs_module_text("Status.Stopping"));
+
+        // Drain callbacks before advancing the generation (PR #3 previous
+        // fix). The worker never accesses widget UI or the global config.
+        if (output_)
+            DisconnectSignals(output_);
+        ++outputGeneration_;
+        auto output = std::exchange(output_, nullptr);
+        auto service = std::exchange(service_, nullptr);
+        try {
+            nativeTeardown_ = std::thread([this, output, service, force]() {
+                DrainNativeOutput(output, service, force);
+                nativeTeardownDone_.store(true, std::memory_order_release);
+            });
+        } catch (const std::system_error&) {
+            // Resource exhaustion: preserve ownership and safety even if
+            // thread creation fails; this exceptional path can block.
+            blog(LOG_ERROR, TAG "Could not launch native teardown worker; draining synchronously.");
+            DrainNativeOutput(output, service, force);
+            FinishNativeTeardown();
+            return;
+        }
+        nativeGuardTimer_->start();
+    }
+
+    bool NativeCanvasUsable() const
+    {
+        if (!native_canvas_ || obs_canvas_removed(native_canvas_.get())
+            || !obs_canvas_has_video(native_canvas_.get())
+            || obs_canvas_get_video(native_canvas_.get()) != native_video_)
+            return false;
+        OBSSourceAutoRelease channel = obs_canvas_get_channel(native_canvas_.get(), 0);
+        return channel != nullptr;
+    }
+
+    bool AcquireNativeCanvas(const VideoEncoderConfig& config)
+    {
+        // Scoped preview: audited provider, unscaled x264, main stream
+        // active during asynchronous native encoder initialization.
+        if (config.id.empty() || config.id == OBS_STREAMING_ENC_PLACEHOLDER
+            || config.id == OBS_RECORDING_ENC_PLACEHOLDER
+            || config_->protocol != "RTMP"
+            || *config.canvasName != "Aitum Vertical" || config.encoderId != "obs_x264"
+            || config.fpsDenumerator != 1 || config.outputScene.has_value()) {
+            SetMsg(obs_module_text("Error.NativeCanvasUnsupported"));
+            return false;
+        }
+        if (!obs_frontend_streaming_active() || !obs_video_active()) {
+            SetMsg(obs_module_text("Error.NativeCanvasMainRequired"));
+            return false;
+        }
+        obs_frontend_canvas_list list = {};
+        obs_frontend_get_canvases(&list);
+        size_t matches = 0;
+        obs_canvas_t* found = nullptr;
+        for (size_t i = 0; i < list.canvases.num; ++i) {
+            auto candidate = list.canvases.array[i];
+            const auto name = candidate ? obs_canvas_get_name(candidate) : nullptr;
+            if (name && !obs_canvas_removed(candidate) && *config.canvasName == name) {
+                ++matches;
+                found = candidate;
+            }
+        }
+        if (matches == 1)
+            native_canvas_ = std::shared_ptr<obs_canvas_t>(obs_canvas_get_ref(found), obs_canvas_release);
+        obs_frontend_canvas_list_free(&list);
+        if (!native_canvas_ || !obs_canvas_has_video(native_canvas_.get())) {
+            SetMsg(obs_module_text("Error.NativeCanvasUnavailable"));
+            return false;
+        }
+        native_video_ = obs_canvas_get_video(native_canvas_.get());
+        obs_video_info info = {};
+        if (!native_video_ || native_video_ == obs_get_video()
+            || !NativeCanvasUsable()
+            || !obs_canvas_get_video_info(native_canvas_.get(), &info)
+            || info.output_width == 0 || info.output_height <= info.output_width
+            || info.fps_den == 0 || uint64_t(info.fps_num) != 30ULL * info.fps_den) {
+            SetMsg(obs_module_text("Error.NativeCanvasUnavailable"));
+            return false;
+        }
+        if (config.resolution && !config.resolution->empty()) {
+            const auto size = ParseResolution(config.resolution);
+            if (!size || std::get<0>(*size) != static_cast<int>(info.output_width)
+                || std::get<1>(*size) != static_cast<int>(info.output_height)) {
+                SetMsg(obs_module_text("Error.NativeCanvasUnsupported"));
+                return false;
+            }
+        }
+        OBSEncoderAutoRelease existing = obs_get_encoder_by_name(VideoEncoderName().c_str());
+        if (existing) {
+            SetMsg(obs_module_text("Error.NativeCanvasEncoderBusy"));
+            return false;
+        }
+        // No network thread may start before its media is pinned.
+        if (!AcquireNativeMediaLease()) {
+            SetMsg(obs_module_text("Error.NativeMediaLease"));
+            return false;
+        }
+        blog(LOG_INFO, TAG "Native canvas '%s' acquired: %ux%u @ %u/%u",
+            config.canvasName->c_str(), info.output_width, info.output_height, info.fps_num, info.fps_den);
+        return true;
+    }
+
+    void StopNativeOutput(const char* reason)
+    {
+        BeginNativeTeardown(QString::fromUtf8(reason), 0, true);
+    }
     bool isUseDelay_ = false;
     std::atomic_bool isStarting_ = false;
 
@@ -388,7 +617,15 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             }
             auto videoConfig = GlobalMultiOutputConfig().FindVideoConfig(config_->videoConfig.value_or(""));
 
-            if (!videoConfig || !videoConfig->outputScene.has_value()) {
+            if (videoConfig && videoConfig->canvasName) {
+                if (!NativeCanvasUsable() || obs_encoder_active(venc))
+                    return false;
+                obs_encoder_set_video(venc, native_video_);
+                if (obs_encoder_parent_video(venc) != native_video_)
+                    return false;
+                blog(LOG_INFO, TAG "Native canvas encoder bound: %s (%ux%u)",
+                    obs_encoder_get_name(venc), obs_encoder_get_width(venc), obs_encoder_get_height(venc));
+            } else if (!videoConfig || !videoConfig->outputScene.has_value()) {
                 obs_encoder_set_video(venc, obs_get_video());
             } else {
                 auto sceneName = *videoConfig->outputScene;
@@ -518,6 +755,8 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             return enc.Get();
         } else {
             OBSEncoderAutoRelease enc = obs_get_encoder_by_name(VideoEncoderName().c_str());
+            if (native_canvas_ && enc)
+                return {};
             if (!enc) {
                 auto& global = GlobalMultiOutputConfig();
                 auto videoConfig = global.FindVideoConfig(config_id);
@@ -526,18 +765,17 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
                     enc = obs_video_encoder_create(videoConfig->encoderId.c_str(), VideoEncoderName().c_str(), settings, nullptr);
                     if (enc) {
                         auto wh = ParseResolution(videoConfig->resolution);
-                        if (wh.has_value()) {
+                        if (wh.has_value() && !videoConfig->canvasName) {
                             obs_encoder_set_gpu_scale_type(enc, obs_scale_type::OBS_SCALE_BICUBIC);
                             auto [w, h] = *wh;
                             obs_encoder_set_scaled_size(enc, w, h);
                         }
-                        obs_encoder_set_frame_rate_divisor(enc, videoConfig->fpsDenumerator);
+                        if (!videoConfig->canvasName)
+                            obs_encoder_set_frame_rate_divisor(enc, videoConfig->fpsDenumerator);
                     }
                 } else {
-                    assert(false && "No video encoder config found with specified id.");
-                    blog(LOG_ERROR, TAG "Load video encoder config failed for %s. Sharing with main output.", config_->name.c_str());
-                    config_->videoConfig = OBS_STREAMING_ENC_PLACEHOLDER;
-                    return GetVideoEncoder();
+                    blog(LOG_ERROR, TAG "Missing independent video encoder configuration.");
+                    return {};
                 }
             }
 
@@ -624,16 +862,8 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
             }
         }
 
-        if (!aenc || !venc) {
-            auto msgbox = new QMessageBox(QMessageBox::Icon::Critical, 
-                obs_module_text("Notice.Title"), 
-                obs_module_text("Notice.GetEncoder"),
-                QMessageBox::StandardButton::Ok,
-                this
-                );
-            msgbox->exec();
+        if (!aenc || !venc)
             return false;
-        }
 
         // set_*_encoder() addrefs internally
         obs_output_set_audio_encoder(output_, aenc, 0);
@@ -648,9 +878,23 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
 
     bool ReleaseOutput()
     {
-        if (output_) {
-            DisconnectSignals(output_);
+        // Final destruction (including profile replacement) must drain any
+        // worker before widget memory or OBS media can be destroyed.
+        if (nativeTeardown_.joinable())
+            nativeTeardown_.join();
+        nativeStopping_ = false;
+        if (nativeGuardTimer_)
+            nativeGuardTimer_->stop();
 
+        // OBS dispatch and disconnect take the same per-signal mutex.
+        // Drain all old callbacks before advancing the generation, so none
+        // can enqueue UI work carrying the next output's generation.
+        // RunInUIThread always queues, so no callback waits on this UI thread.
+        if (output_)
+            DisconnectSignals(output_);
+        ++outputGeneration_;
+
+        if (output_) {
             // failback: check if the output is still active and force stop it if necessary
             if (obs_output_active(output_))
                 obs_output_force_stop(output_);
@@ -665,6 +909,7 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
 
         // The output is gone; other targets may still hold the shared view.
         ReleaseOutputSceneView();
+        ReleaseNativeMediaLease();
 
         return true;
     }
@@ -749,13 +994,15 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
     void RunInUIThread(Task&& task)
     {
         auto weakThis = GetWeakThis();
-        if (!GetGlobalService().RunInUIThread([weakThis, task = std::forward<Task>(task)]() mutable {
+        const auto generation = outputGeneration_.load();
+        if (!GetGlobalService().RunInUIThread([this, weakThis, generation, task = std::forward<Task>(task)]() mutable {
             auto self = weakThis.Get();
             if (!self) {
                 blog(LOG_WARNING, TAG "Skipping UI callback for a destroyed push widget.");
                 return;
             }
-            task();
+            if (outputGeneration_.load() == generation)
+                task();
         })) {
             blog(LOG_WARNING, TAG "Could not schedule push widget callback on the UI thread.");
         }
@@ -775,6 +1022,17 @@ public:
 
         timer_ = new QTimer(this);
         timer_->setInterval(std::chrono::milliseconds(1000));
+        nativeGuardTimer_ = new QTimer(this);
+        nativeGuardTimer_->setInterval(250);
+        QObject::connect(nativeGuardTimer_, &QTimer::timeout, [this]() {
+            if (nativeStopping_) {
+                if (nativeTeardownDone_.load(std::memory_order_acquire))
+                    FinishNativeTeardown();
+            } else if (native_canvas_ && (!NativeCanvasUsable() || !obs_frontend_streaming_active()
+                || !nativeMediaLease_ || !obs_output_active(nativeMediaLease_))) {
+                StopNativeOutput(obs_module_text("Error.NativeCanvasLost"));
+            }
+        });
         QObject::connect(timer_, &QTimer::timeout, [this]() {
             UpdateStreamStatus();
         });
@@ -898,17 +1156,14 @@ public:
             return;
         }
 
-        // MS-006 discovery-only: never send the main canvas for a native selection.
+        // Release provisional resources on every failed start.
+        ReleaseOutput();
+        auto failedStart = finally([this] { ReleaseOutput(); });
         if (config_->videoConfig) {
             auto video = GlobalMultiOutputConfig().FindVideoConfig(*config_->videoConfig);
-            if (video && video->canvasName.has_value()) {
-                SetMsg(obs_module_text("Error.NativeCanvasNotReady"));
+            if (video && video->canvasName.has_value() && !AcquireNativeCanvas(*video))
                 return;
-            }
         }
-
-        // recreate output
-        ReleaseOutput();
 
         if (output_ == nullptr)
         {
@@ -936,6 +1191,10 @@ public:
                 bool useDelay = config_get_bool(profileConfig, "Output", "DelayEnable");
                 bool preserveDelay = config_get_bool(profileConfig, "Output", "DelayPreserve");
                 int delaySec = config_get_int(profileConfig, "Output", "DelaySec");
+                if (native_canvas_ && useDelay && delaySec > 0) {
+                    SetMsg(obs_module_text("Error.NativeDelayUnsupported"));
+                    return;
+                }
                 obs_output_set_delay(output_,
                     useDelay ? delaySec : 0,
                     preserveDelay ? OBS_OUTPUT_DELAY_PRESERVE : 0
@@ -960,21 +1219,36 @@ public:
 
         if (!PrepareEncoderSource())
         {
-            SetMsg(obs_module_text("Error.SceneNotExist"));
+            SetMsg(obs_module_text(native_canvas_ ? "Error.NativeCanvasBinding" : "Error.SceneNotExist"));
             return;
+        }
+
+        if (native_canvas_) {
+            auto encoder = obs_output_get_video_encoder(output_);
+            if (using_main_video_encoder_ || !encoder || !NativeCanvasUsable()
+                || !obs_frontend_streaming_active() || !obs_video_active()
+                || !nativeMediaLease_ || !obs_output_active(nativeMediaLease_)
+                || !nativeAudioLease_ || nativeAudioLease_ != obs_get_audio()
+                || !obs_canvas_video_active(native_canvas_.get())
+                || obs_encoder_parent_video(encoder) != native_video_) {
+                SetMsg(obs_module_text("Error.NativeCanvasBinding"));
+                return;
+            }
         }
 
         isBusy_ = true;
         if (!obs_output_start(output_))
         {
             isBusy_ = false;
-            ReleaseOutput();
             SetMsg(obs_module_text("Error.StartOutput"));
             return;
         }
 
         // Start is asynchronous: keep the flag set until OnStarted()/OnStopped() clears it.
+        failedStart.Dismiss();
         resetStarting.Dismiss();
+        if (native_canvas_)
+            nativeGuardTimer_->start();
     }
 
     void StopStreaming() override {
@@ -982,9 +1256,13 @@ public:
             QMetaObject::invokeMethod(this, [this]() { StopStreaming(); }, Qt::QueuedConnection);
             return;
         }
-        if (!IsBusy())
+        if (!IsBusy() || nativeStopping_)
             return;
-        
+        if (native_canvas_) {
+            StopNativeOutput(obs_module_text("Status.NativeCanvasStopped"));
+            return;
+        }
+
         bool useForce = false;
         if (isUseDelay_) {
             auto res = QMessageBox(QMessageBox::Icon::Information,
@@ -1005,18 +1283,37 @@ public:
    
     void OnOBSEvent(obs_frontend_event ev) override
     {
+        if (native_canvas_) {
+            const bool destructionBarrier = ev == OBS_FRONTEND_EVENT_EXIT
+                || ev == OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN
+                || ev == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING
+                || ev == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP
+                // Profile activation resets video before PROFILE_CHANGED.
+                || ev == OBS_FRONTEND_EVENT_PROFILE_CHANGING
+                || ev == OBS_FRONTEND_EVENT_PROFILE_CHANGED
+                || ev == OBS_FRONTEND_EVENT_PROFILE_LIST_CHANGED;
+            if (destructionBarrier || ev == OBS_FRONTEND_EVENT_STREAMING_STOPPING
+                || ev == OBS_FRONTEND_EVENT_STREAMING_STOPPED) {
+                StopNativeOutput(obs_module_text("Status.NativeCanvasStopped"));
+                // Normal main stop is asynchronous; destructive lifecycle
+                // events must drain before OBS can tear down the media.
+                if (destructionBarrier)
+                    FinishNativeTeardown();
+                return;
+            }
+        }
         if (ev == obs_frontend_event::OBS_FRONTEND_EVENT_EXIT
             || ev == obs_frontend_event::OBS_FRONTEND_EVENT_PROFILE_CHANGED
             || ev == obs_frontend_event::OBS_FRONTEND_EVENT_PROFILE_LIST_CHANGED
         ) {
             Stop();
-        } else if (ev == obs_frontend_event::OBS_FRONTEND_EVENT_STREAMING_STARTING) {
-            if (!IsBusy() && config_->syncStart) {
-                StartStop();
+        } else if (ev == obs_frontend_event::OBS_FRONTEND_EVENT_STREAMING_STARTED) {
+            if (!IsBusy() && config_->syncStart && config_->enabled) {
+                StartStreaming();
             }
         } else if (ev == obs_frontend_event::OBS_FRONTEND_EVENT_STREAMING_STOPPING) {
             if (IsBusy() && config_->syncStop) {
-                StartStop();
+                StopStreaming();
             }
         }
     }
@@ -1120,7 +1417,7 @@ public:
 
     bool IsBusy() override
     {
-        return isBusy_ || isStarting_;
+        return nativeStopping_ || isBusy_ || isStarting_;
     }
 
     const std::string& GetTargetId() const override
@@ -1140,7 +1437,9 @@ public:
         config_->enabled = enabled;
         if (enabled_cb_ && enabled_cb_->isChecked() != enabled)
             enabled_cb_->setChecked(enabled);
-        if (!enabled && IsRunning())
+        if (!enabled && native_canvas_)
+            StopNativeOutput(obs_module_text("Status.Disabled"));
+        else if (!enabled && IsRunning())
             obs_output_force_stop(output_);
         SaveMultiOutputConfig();
         UpdateStatusDot();
@@ -1159,10 +1458,10 @@ public:
 
     void Stop()
     {
-        if (IsBusy())
-        {
+        if (native_canvas_)
+            StopNativeOutput(obs_module_text("Status.NativeCanvasStopped"));
+        else if (IsBusy() && output_)
             obs_output_force_stop(output_);
-        }
     }
 
     void SetMsg(QString msg)
@@ -1240,49 +1539,59 @@ public:
         });
     }
 
+    void CompleteStopped(int code, const QString& reason = {})
+    {
+        // Cleared on the UI thread, together with the rest of the
+        // cleanup, so the widget isn't considered idle (and deleted)
+        // while this lambda is still queued.
+        isBusy_ = false;
+        isStarting_ = false;
+        isConnecting_ = false;
+        isReconnecting_ = false;
+        lastErrorCode_ = code;
+        ResetInfo();
+        timer_->stop();
+
+        btn_->setText(obs_module_text("Btn.Start"));
+        btn_->setEnabled(true);
+        SetMsg(u8"");
+
+        switch(code)
+        {
+            case 0:
+                SetMsg(u8"");
+                break;
+            case -1:
+                SetMsg(obs_module_text("Error.WrongRTMPUrl"));
+                break;
+            case -2:
+                SetMsg(obs_module_text("Error.ServerConnect"));
+                break;
+            case -3:
+                SetMsg(obs_module_text("Error.ServerHandshake"));
+                break;
+            case -4:
+                SetMsg(obs_module_text("Error.ServerRefuse"));
+                break;
+            default:
+                SetMsg(obs_module_text("Error.Unknown"));
+                break;
+        }
+
+        if (!reason.isEmpty())
+            SetMsg(reason);
+        UpdateStatusDot(true);
+    }
+
     void OnStopped(int code) override
     {
         RunInUIThread([this, code]() {
-            ReleaseOutputSceneView();
-
-            // Cleared on the UI thread, together with the rest of the
-            // cleanup, so the widget isn't considered idle (and deleted)
-            // while this lambda is still queued.
-            isBusy_ = false;
-            isStarting_ = false;
-            isConnecting_ = false;
-            isReconnecting_ = false;
-            lastErrorCode_ = code;
-            ResetInfo();
-            timer_->stop();
-
-            btn_->setText(obs_module_text("Btn.Start"));
-            btn_->setEnabled(true);
-            SetMsg(u8"");
-
-            switch(code)
-            {
-                case 0:
-                    SetMsg(u8"");
-                    break;
-                case -1:
-                    SetMsg(obs_module_text("Error.WrongRTMPUrl"));
-                    break;
-                case -2:
-                    SetMsg(obs_module_text("Error.ServerConnect"));
-                    break;
-                case -3:
-                    SetMsg(obs_module_text("Error.ServerHandshake"));
-                    break;
-                case -4:
-                    SetMsg(obs_module_text("Error.ServerRefuse"));
-                    break;
-                default:
-                    SetMsg(obs_module_text("Error.Unknown"));
-                    break;
+            if (native_canvas_) {
+                BeginNativeTeardown({}, code, false);
+                return;
             }
-
-            UpdateStatusDot(true);
+            ReleaseOutputSceneView();
+            CompleteStopped(code);
         });
     }
 };
