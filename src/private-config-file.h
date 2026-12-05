@@ -13,6 +13,7 @@
 
 namespace private_config {
 enum class Result { Ok, Missing, Error };
+inline constexpr size_t MaxSize = 32U * 1024U * 1024U;
 
 inline Result OpenExisting(const std::string& path, int& fd)
 {
@@ -48,12 +49,11 @@ inline Result Read(const std::string& path, std::string& content)
         return result;
     char buf[8192];
     bool ok = true;
-    constexpr size_t maxSize = 32U * 1024U * 1024U;
     for (;;) {
         const auto n = read(fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR)
             continue;
-        if (n < 0 || (n > 0 && static_cast<size_t>(n) > maxSize - content.size())) {
+        if (n < 0 || (n > 0 && static_cast<size_t>(n) > MaxSize - content.size())) {
             ok = false;
             break;
         }
@@ -72,7 +72,7 @@ inline bool Write(const std::string& path, const std::string& content)
 {
     // Refuse pre-existing symlinks, hard links, non-regular files or files
     // not owned by the current account. Parent directory must be trusted.
-    if (Protect(path) == Result::Error)
+    if (content.size() > MaxSize || Protect(path) == Result::Error)
         return false;
     std::string pattern = path + ".private-XXXXXX";
     std::vector<char> temp(pattern.begin(), pattern.end());

@@ -26,3 +26,40 @@ Scope: personal-use Linux OBS 33, existing profile schema preserved. No keyring/
 | S10 | Record CPU/render/encode/network/lag during three-stream 15-minute soak; compare with baseline | Pending |
 
 Prior MS-007–009 operator acceptance remains valid for the tested binary. S09/S10 require real workstation execution; do not mark them passed by inference.
+
+## Repeatable test commands
+
+Run on the Linux workstation from the source checkout, with OBS closed for builds/installation. Use only disposable stream keys for test exports and endpoints.
+
+```bash
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/private-config-file-test.cpp -o /tmp/multistream-private-config-test
+/tmp/multistream-private-config-test
+cmake --build build --parallel "$(nproc)"
+(umask 077; ./scripts/package-deb.sh '0.8.0.0+adfree.4~preview1')
+sudo apt install --simulate ./release/obs-multistream-0.8.0.0+adfree.4~preview1-amd64.deb
+```
+
+Before installing, back up the OBS profile privately and retain the previous package. After install/startup, inspect modes only (never print config contents):
+
+```bash
+find "$HOME/.config/obs-studio/basic/profiles" -maxdepth 2 -type f \
+  -name 'obs-multi-rtmp.json*' -printf '%m %p\n'
+namei -l /usr/share/obs/obs-plugins/obs-multi-rtmp/locale/en-US.ini
+```
+
+The active profile JSON and known .bak/.tmp should be 0600 after loading. Other profiles not yet loaded may still require manual protection; historical exports/backups may require separate remediation. Run dummy-key export/import tests in a disposable profile; do not overwrite the production targets with a shareable export.
+
+### S09 — failed and stalled connection
+
+1. Use a disposable test target with independent x264, Aitum Vertical, native resolution, 1x FPS, no delay, dummy key, sync-start off. Keep the real vertical target stopped. Main streaming must be active, ideally with private/test destinations.
+2. With nothing listening on localhost:19355, try `rtmp://127.0.0.1:19355/live`; verify failure/reconnect, stop, and successful native restart.
+3. Run `python3 scripts/rtmp-stall-test.py --hold 15`. Start the test target and wait for the terminal's Accepted line. Stop the native target or main stream while the handshake is pending. Confirm the UI remains responsive, the target shows Stopping, and the other output (if independently stopped) continues. Wait for the bounded listener to exit and target to return idle. Restart the real native target.
+4. Repeat using a disposable profile and switch profiles after stopping main but before teardown drains; a blocking drain is expected at profile change, not ordinary main stop. Verify changed video settings apply. Never send real credentials to the test server.
+
+### S10 — workload and performance
+
+Record an OBS Stats baseline with Twitch + horizontal YouTube, then repeat with native vertical enabled at the same gameplay scene and settings for 15 minutes. Record average OBS CPU, GPU usage if available, skipped frames due to encoding lag, missed frames due to rendering lag, network dropped frames, output bitrate and actual ingest resolution/FPS. Use `pidstat -p "$(pgrep -xo obs)" 5 180` if sysstat is available and OBS Stats for frame counts. This measures the incremental native-stream workload, not the isolated cost of the media lease. Isolated lease overhead requires instrumented comparison; do not infer it from total CPU alone.
+
+## Local verification evidence
+
+The standalone POSIX helper and test blobs from f6d0c82 were copied byte-for-byte (Git blob hashes verified) into a Linux test container and compiled with g++ C++17, -Wall -Wextra -Werror -pedantic. Tests passed as a non-root user. The exact package-deb.sh blob passed bash syntax and a synthetic CPack DEB fixture test under caller umask 077, with deliberately private source locale permissions and duplicate obs-studio dependency; resulting archive contained 0755 directories, 0644 locale, and a single obs-studio dependency. These are helper/fixture tests, not a build of the actual OBS plugin. Additional failure-path hardening in this follow-up requires re-running the updated standalone test. The full OBS SDK is not available in the test container.

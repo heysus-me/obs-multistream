@@ -27,6 +27,15 @@ int main()
     assert(!Write(root + "/fifo", "replacement"));
     assert(Read(path, read) == Result::Ok && read == value);
     assert(Read(root + "/missing", read) == Result::Missing);
+    assert(!Write(path, std::string(MaxSize + 1, 'x')));
+    assert(Read(path, read) == Result::Ok && read == value);
+    // A failed temporary-file creation must preserve the original bytes.
+    if (geteuid() != 0) {
+        assert(chmod(root.c_str(), 0500) == 0);
+        assert(!Write(path, "replacement"));
+        assert(Read(path, read) == Result::Ok && read == value);
+        assert(chmod(root.c_str(), 0700) == 0);
+    }
     umask(077);
     assert(Write(path, "new"));
     assert(Read(path, read) == Result::Ok && read == "new");

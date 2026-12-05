@@ -211,7 +211,7 @@ static AudioEncoderConfigPtr LoadAudioConfig(nlohmann::json& json) {
     return config;
 }
 
-static MultiOutputConfig LoadMultiOutputConfig(const std::string& content) {
+static std::optional<MultiOutputConfig> LoadMultiOutputConfig(const std::string& content) {
     try {
         int target_count = 0, videocfg_count = 0, audiocfg_count = 0;
 
@@ -261,7 +261,7 @@ static MultiOutputConfig LoadMultiOutputConfig(const std::string& content) {
     }
     catch(const std::exception&) {
         blog(LOG_ERROR, TAG "Failed to parse configuration JSON (details suppressed).");
-        return {};
+        return std::nullopt;
     }
 }
 
@@ -335,8 +335,13 @@ static bool ProtectLegacyCopies(const QString& path)
 {
 #ifdef Q_OS_UNIX
     const auto name = QFile::encodeName(path).toStdString();
-    return private_config::Protect(name + ".bak") != private_config::Result::Error
-        && private_config::Protect(name + ".tmp") != private_config::Result::Error;
+    // Attempt all known copies even if an earlier one is unsafe.
+    const auto primary = private_config::Protect(name);
+    const auto backup = private_config::Protect(name + ".bak");
+    const auto temp = private_config::Protect(name + ".tmp");
+    return primary != private_config::Result::Error
+        && backup != private_config::Result::Error
+        && temp != private_config::Result::Error;
 #else
     (void)path;
     return true;
