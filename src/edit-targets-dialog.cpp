@@ -299,10 +299,25 @@ class EditTargetsDialogImpl: public QDialog
     {
         CommitCurrent();
 
+        QMessageBox choice(QMessageBox::Question, obs_module_text("Btn.ExportConfig"),
+            obs_module_text("Question.ExportMode"), QMessageBox::Cancel, this);
+        auto share = choice.addButton(obs_module_text("Btn.ExportShareable"), QMessageBox::AcceptRole);
+        auto full = choice.addButton(obs_module_text("Btn.ExportPrivate"), QMessageBox::DestructiveRole);
+        choice.setDefaultButton(share);
+        choice.exec();
+        if (choice.clickedButton() != share && choice.clickedButton() != full)
+            return;
+        const bool includeCredentials = choice.clickedButton() == full;
+        if (includeCredentials &&
+            QMessageBox::warning(this, obs_module_text("Notice.Title"),
+                obs_module_text("Question.ExportCredentials"), QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+
         auto fileName = QFileDialog::getSaveFileName(
             this,
             obs_module_text("Btn.ExportConfig"),
-            "obs-multi-rtmp-config.json",
+            includeCredentials ? "obs-multi-rtmp-private.json" : "obs-multi-rtmp-shareable.json",
             "JSON (*.json)"
         );
         if (fileName.isEmpty())
@@ -310,10 +325,10 @@ class EditTargetsDialogImpl: public QDialog
         if (!fileName.endsWith(".json", Qt::CaseInsensitive))
             fileName += ".json";
 
-        auto content = SerializeMultiOutputConfig(config_);
+        auto content = includeCredentials ? SerializeMultiOutputConfig(config_)
+                                          : SerializeShareableMultiOutputConfig(config_);
 
-        QFile file(fileName);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (!WritePrivateConfigFile(fileName, content)) {
             QMessageBox(
                 QMessageBox::Icon::Critical,
                 obs_module_text("Notice.Title"),
@@ -323,7 +338,6 @@ class EditTargetsDialogImpl: public QDialog
             ).exec();
             return;
         }
-        file.write(content.c_str(), static_cast<qint64>(content.size()));
     }
 
     void ImportConfig()

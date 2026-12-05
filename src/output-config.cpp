@@ -9,6 +9,12 @@
 #include <algorithm>
 #include <util/platform.h>
 #include "json-util.hpp"
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#ifdef Q_OS_UNIX
+#include "private-config-file.h"
+#endif
 
 
 MultiOutputConfig& GlobalMultiOutputConfig()
@@ -75,7 +81,7 @@ static nlohmann::json SaveAudioConfig(AudioEncoderConfig& config) {
     return json;
 }
 
-static std::string SaveMultiOutputConfig(MultiOutputConfig& config) {
+static std::string SaveMultiOutputConfig(MultiOutputConfig& config, bool shareable = false) {
     nlohmann::json json;
 
     std::unordered_set<std::string> videoconfig_in_use;
@@ -85,7 +91,15 @@ static std::string SaveMultiOutputConfig(MultiOutputConfig& config) {
 
     nlohmann::json targets(nlohmann::json::value_t::array);
     for(auto& target: config.targets) {
-        targets.push_back(SaveTarget(*target));
+        auto serialized = SaveTarget(*target);
+        if (shareable) {
+            // URLs, stream keys and arbitrary protocol parameters can all
+            // contain credentials; do not rely on a list of secret names.
+            serialized["service-param"] = nlohmann::json::object();
+            serialized["output-param"] = nlohmann::json::object();
+            serialized["enabled"] = false;
+        }
+        targets.push_back(std::move(serialized));
         if (target->videoConfig.has_value())
             videoconfig_in_use.insert(*target->videoConfig);
         if (target->audioConfig.has_value())
@@ -95,15 +109,23 @@ static std::string SaveMultiOutputConfig(MultiOutputConfig& config) {
 
     nlohmann::json video_configs(nlohmann::json::value_t::array);
     for(auto& video_config: config.videoConfig) {
-        if (videoconfig_in_use.find(video_config->id) != videoconfig_in_use.end())
-            video_configs.push_back(SaveVideoConfig(*video_config));
+        if (videoconfig_in_use.find(video_config->id) != videoconfig_in_use.end()) {
+            auto serialized = SaveVideoConfig(*video_config);
+            if (shareable)
+                serialized["param"] = nlohmann::json::object();
+            video_configs.push_back(std::move(serialized));
+        }
         ++videocfg_count;
     }
 
     nlohmann::json audio_configs(nlohmann::json::value_t::array);
     for(auto& audio_config: config.audioConfig) {
-        if (audioconfig_in_use.find(audio_config->id) != audioconfig_in_use.end())
-            audio_configs.push_back(SaveAudioConfig(*audio_config));
+        if (audioconfig_in_use.find(audio_config->id) != audioconfig_in_use.end()) {
+            auto serialized = SaveAudioConfig(*audio_config);
+            if (shareable)
+                serialized["param"] = nlohmann::json::object();
+            audio_configs.push_back(std::move(serialized));
+        }
         ++audiocfg_count;
     }
 
@@ -189,7 +211,7 @@ static AudioEncoderConfigPtr LoadAudioConfig(nlohmann::json& json) {
     return config;
 }
 
-static MultiOutputConfig LoadMultiOutputConfig(const std::string& content) {
+static std::optional<MultiOutputConfig> LoadMultiOutputConfig(const std::string& content) {
     try {
         int target_count = 0, videocfg_count = 0, audiocfg_count = 0;
 
@@ -237,9 +259,9 @@ static MultiOutputConfig LoadMultiOutputConfig(const std::string& content) {
         
         return config;
     }
-    catch(const std::exception& e) {
-        blog(LOG_ERROR, TAG "Fail to parse config json: %s", e.what());
-        return {};
+    catch(const std::exception&) {
+        blog(LOG_ERROR, TAG "Failed to parse configuration JSON (details suppressed).");
+        return std::nullopt;
     }
 }
 
@@ -250,44 +272,148 @@ std::string SerializeMultiOutputConfig(MultiOutputConfig& config) {
 std::optional<MultiOutputConfig> DeserializeMultiOutputConfig(const std::string& content) {
     try {
         auto parsed = nlohmann::json::parse(content);
-        (void)parsed;
+        if (!parsed.is_object() || !parsed.contains("targets") || !parsed["targets"].is_array())
+            return std::nullopt;
+        for (const char* key : {"targets", "video_configs", "audio_configs"}) {
+            if (!parsed.contains(key))
+                continue;
+            if (!parsed[key].is_array())
+                return std::nullopt;
+            std::unordered_set<std::string> ids;
+            for (const auto& item : parsed[key]) {
+                if (!item.is_object() || !item.contains("id") || !item["id"].is_string()
+                    || item["id"].get<std::string>().empty()
+                    || !ids.insert(item["id"].get<std::string>()).second)
+                    return std::nullopt;
+            }
+        }
     } catch (const std::exception&) {
         return std::nullopt;
     }
     return LoadMultiOutputConfig(content);
 }
 
-void SaveMultiOutputConfig() {
-    auto profiledir = obs_frontend_get_current_profile_path();
-    if (profiledir) {
-        std::string filename = profiledir;
-        filename += "/obs-multi-rtmp.json";
-        auto content = SaveMultiOutputConfig(GlobalMultiOutputConfig());
-        os_quick_write_utf8_file_safe(filename.c_str(), content.c_str(), content.size(), true, "tmp", "bak");
-        blog(LOG_INFO, TAG "Save config into %s", filename.c_str());
-    }
-    bfree(profiledir);
+std::string SerializeShareableMultiOutputConfig(MultiOutputConfig& config)
+{
+    return SaveMultiOutputConfig(config, true);
 }
 
-
-bool LoadMultiOutputConfig() {
-    auto profiledir = obs_frontend_get_current_profile_path();
-    bool ret = false;
-    if (profiledir) {
-        std::string filename = profiledir;
-        filename += "/obs-multi-rtmp.json";
-        auto content = os_quick_read_utf8_file(filename.c_str());
-        if (content) {
-            GlobalMultiOutputConfig() = LoadMultiOutputConfig(content);
-            bfree(content);
-            ret = true;
-            blog(LOG_INFO, TAG "Load config from %s", filename.c_str());
-        } else {
-            blog(LOG_INFO, TAG "Load config from %s failed", filename.c_str());
-        }
+bool WritePrivateConfigFile(const QString& path, const std::string& content)
+{
+#ifdef Q_OS_UNIX
+    return private_config::Write(QFile::encodeName(path).toStdString(), content);
+#else
+    // Best effort on other platforms; Qt permissions are not a Windows
+    // ACL security boundary. POSIX mode guarantees are tested on Linux.
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (QFileInfo(path).isSymLink() || !file.open(QIODevice::WriteOnly)
+        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return false;
+    if (file.write(content.data(), static_cast<qint64>(content.size()))
+        != static_cast<qint64>(content.size())) {
+        file.cancelWriting();
+        return false;
     }
+    return file.commit();
+#endif
+}
+
+static QString blockedProfilePath;
+
+static QString ProfileConfigPath()
+{
+    auto profiledir = obs_frontend_get_current_profile_path();
+    if (!profiledir)
+        return {};
+    auto path = QString::fromUtf8(profiledir) + "/obs-multi-rtmp.json";
     bfree(profiledir);
-    return ret;
+    return path;
+}
+
+static bool ProtectLegacyCopies(const QString& path)
+{
+#ifdef Q_OS_UNIX
+    const auto name = QFile::encodeName(path).toStdString();
+    // Attempt all known copies even if an earlier one is unsafe.
+    const auto primary = private_config::Protect(name);
+    const auto backup = private_config::Protect(name + ".bak");
+    const auto temp = private_config::Protect(name + ".tmp");
+    return primary != private_config::Result::Error
+        && backup != private_config::Result::Error
+        && temp != private_config::Result::Error;
+#else
+    (void)path;
+    return true;
+#endif
+}
+
+bool SaveMultiOutputConfig()
+{
+    const auto path = ProfileConfigPath();
+    if (path.isEmpty() || path == blockedProfilePath || !ProtectLegacyCopies(path)) {
+        blog(LOG_ERROR, TAG "Profile configuration save blocked; check file ownership, permissions and load errors.");
+        return false;
+    }
+    try {
+        if (WritePrivateConfigFile(path, SaveMultiOutputConfig(GlobalMultiOutputConfig())))
+            return true;
+    } catch (const std::exception&) {
+        // Do not log serializer exceptions which may contain configuration data.
+    }
+    blog(LOG_ERROR, TAG "Private profile configuration save failed.");
+    return false;
+}
+
+bool LoadMultiOutputConfig()
+{
+    const auto path = ProfileConfigPath();
+    if (path.isEmpty())
+        return false;
+    // Fail closed: a failed load must not be replaced by an empty config on
+    // the next autosave. Restart/reload after repairing the original file.
+    blockedProfilePath = path;
+    if (!ProtectLegacyCopies(path)) {
+        blog(LOG_ERROR, TAG "Could not secure legacy configuration copies; saving blocked.");
+        return false;
+    }
+    std::string content;
+#ifdef Q_OS_UNIX
+    const auto result = private_config::Read(QFile::encodeName(path).toStdString(), content);
+    if (result == private_config::Result::Missing) {
+        blockedProfilePath.clear();
+        return false;
+    }
+    if (result != private_config::Result::Ok) {
+        blog(LOG_ERROR, TAG "Could not read private profile configuration; saving blocked.");
+        return false;
+    }
+#else
+    QFile file(path);
+    if (!file.exists()) {
+        blockedProfilePath.clear();
+        return false;
+    }
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    content = file.readAll().toStdString();
+    if (file.error() != QFileDevice::NoError)
+        return false;
+#endif
+    auto config = DeserializeMultiOutputConfig(content);
+    if (!config) {
+        blog(LOG_ERROR, TAG "Invalid profile configuration; saving blocked.");
+        return false;
+    }
+    GlobalMultiOutputConfig() = std::move(*config);
+    blockedProfilePath.clear();
+    return true;
+}
+
+bool IsProfileConfigSaveBlocked()
+{
+    const auto path = ProfileConfigPath();
+    return !path.isEmpty() && path == blockedProfilePath;
 }
 
 

@@ -570,7 +570,7 @@ class PushWidgetImpl : public PushWidget, public IOBSOutputEventHanlder
         auto protocolInfo = GetProtocolInfos()->GetInfo(config_->protocol.c_str());
         assert(protocolInfo);
         if (!protocolInfo) {
-        	blog(LOG_ERROR, TAG "Invalid protocol \"%s\", maybe broken config file.", config_->protocol.c_str());
+        	blog(LOG_ERROR, TAG "Invalid protocol in configuration.");
         	return false;
         }
         auto service_id = protocolInfo->serviceId;
@@ -1172,7 +1172,7 @@ public:
             auto protocolInfo = GetProtocolInfos()->GetInfo(config_->protocol.c_str());
             assert(protocolInfo);
             if (!protocolInfo) {
-	        	blog(LOG_ERROR, TAG "Invalid protocol \"%s\", maybe broken config file.", config_->protocol.c_str());
+	        	blog(LOG_ERROR, TAG "Invalid protocol in configuration.");
 	        	protocolInfo = GetProtocolInfos()->GetList();
 	        }
             auto output_id = protocolInfo->outputId;
@@ -1441,7 +1441,8 @@ public:
             StopNativeOutput(obs_module_text("Status.Disabled"));
         else if (!enabled && IsRunning())
             obs_output_force_stop(output_);
-        SaveMultiOutputConfig();
+        if (!SaveMultiOutputConfig())
+            SetMsg(obs_module_text("Error.PrivateSave"));
         UpdateStatusDot();
     }
 

@@ -10,6 +10,8 @@
 
 #include <json.hpp>
 
+class QString;
+
 struct VideoEncoderConfig {
     std::string id;
     std::string encoderId;
@@ -94,17 +96,16 @@ inline T FindById(std::list<T>& list, const S& id) {
 
 MultiOutputConfig& GlobalMultiOutputConfig();
 
-void SaveMultiOutputConfig();
+bool SaveMultiOutputConfig();
+bool IsProfileConfigSaveBlocked();
 
 bool LoadMultiOutputConfig();
 
-// Used by the dock's Export/Import Config buttons to back up or restore
-// all targets (including stream keys) outside of OBS's own profile
-// folder, since the plugin otherwise only ever saves into the current
-// profile's obs-multi-rtmp.json.
+// Full serialization is for private profile storage, in-memory editing and
+// explicitly authorized private backups; it includes credentials.
 std::string SerializeMultiOutputConfig(MultiOutputConfig& config);
+std::string SerializeShareableMultiOutputConfig(MultiOutputConfig& config);
+bool WritePrivateConfigFile(const QString& path, const std::string& content);
 
-// Returns std::nullopt only if `content` isn't valid JSON; a validly
-// parsed but unexpectedly-shaped file yields an (possibly empty) config
-// instead of failing, same tolerance as the profile loader.
+// Reject malformed root/arrays and invalid or duplicate object IDs.
 std::optional<MultiOutputConfig> DeserializeMultiOutputConfig(const std::string& content);
