@@ -8,6 +8,10 @@ project(${_name} VERSION ${_version})
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
 
+if(UNIX AND NOT APPLE)
+  set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endif()
+
 include(compilerconfig)
 include(defaults)
 include(helpers)
@@ -52,6 +56,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   ./src/push-widget.h
   ./src/push-widget.cpp
   ./src/json-util.hpp
+  ./src/private-config-file.h
   ./src/output-config.h
   ./src/output-config.cpp
   ./src/obs-properties-widget.h

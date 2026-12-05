@@ -213,9 +213,11 @@ public:
         // start all, stop all
         auto allBtnContainer = new QWidget(this);
         auto allBtnLayout = new QHBoxLayout();
-        auto startAllButton = new QPushButton(obs_module_text("Btn.StartAll"), allBtnContainer);
+        auto startAllButton = new QPushButton(obs_module_text("Btn.StartAllTargets"), allBtnContainer);
+        startAllButton->setToolTip(obs_module_text("Tip.AllTargets"));
         allBtnLayout->addWidget(startAllButton);
-        auto stopAllButton = new QPushButton(obs_module_text("Btn.StopAll"), allBtnContainer);
+        auto stopAllButton = new QPushButton(obs_module_text("Btn.StopAllTargets"), allBtnContainer);
+        stopAllButton->setToolTip(obs_module_text("Tip.AllTargets"));
         allBtnLayout->addWidget(stopAllButton);
         allBtnContainer->setLayout(allBtnLayout);
         layout_->addWidget(allBtnContainer);
@@ -299,9 +301,11 @@ public:
         return result;
     }
 
-    void SaveConfig()
+    void SaveConfig(bool notify = true)
     {
-        SaveMultiOutputConfig();
+        if (!SaveMultiOutputConfig() && notify)
+            QMessageBox::warning(this, obs_module_text("Notice.Title"),
+                obs_module_text("Error.PrivateSave"));
     }
 
     void OnOutputMoved(
@@ -380,6 +384,9 @@ public:
 
         GlobalMultiOutputConfig() = {};
         if (!LoadMultiOutputConfig()) {
+            if (IsProfileConfigSaveBlocked())
+                QMessageBox::warning(this, obs_module_text("Notice.Title"),
+                    obs_module_text("Error.PrivateLoad"));
             return;
         }
 
@@ -625,7 +632,7 @@ bool obs_module_load()
 
             if (event == obs_frontend_event::OBS_FRONTEND_EVENT_EXIT)
             {   
-                dock->SaveConfig();
+                dock->SaveConfig(false);
             }
             else if (event == obs_frontend_event::OBS_FRONTEND_EVENT_PROFILE_CHANGED)
             {
